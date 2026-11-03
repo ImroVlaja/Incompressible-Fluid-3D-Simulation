@@ -80,20 +80,9 @@ PDF: https://cgweb.informatik.uni-freiburg.de/intern/seminar/gridFluids_GPU_Gems
   - Jacobijeve iteracije za pritisak na GPU-u;
   - granice se obrađuju posebnim prolazom.
   - Ovo je predložak za našu GPU implementaciju.
-- **Ne preuzimamo:** 2D i stari fragment shaderi (Cg). Mi prelazimo na 3D i compute shadere.
+- **Ne preuzimamo:** 2D i stari fragment shaderi (Cg). Mi prelazimo na 3D.
 
-### 3.2 *Real-Time Simulation and Rendering of 3D Fluids* – K. Crane, I. Llamas, S. Tariq, GPU Gems 3, pogl. 30 (2007)
-PDF: https://wo1fsea.github.io/files/About_NavMesh/P5_GPU_Gems_3_Real-Time_Simulation_and_Rendering_of_3D_Fluids.pdf
-(službena HTML verzija: https://developer.nvidia.com/gpugems/GPUGems3/gpugems3_ch30.html)
-
-- **Zašto:** isti pristup kao 3.1, ali **u 3D** – što je naš slučaj.
-- **Bitno za nas:**
-  - polja kao 3D teksture i jedan kernel po fazi nad cijelom 3D mrežom;
-  - prepreke unutar fluida (veza sa S2);
-  - prikaz dima metodom ray-marchinga – korisno ako budemo radili vlastitu vizualizaciju.
-- **Napomena:** PDF je na privatnoj stranici. Ako link prestane raditi, isti sadržaj je besplatno na službenom NVIDIA linku iznad.
-
-### 3.3 *Stencil Computation Optimization and Auto-tuning on State-of-the-Art Multicore Architectures* – K. Datta i dr., SC 2008
+### 3.2 *Stencil Computation Optimization and Auto-tuning on State-of-the-Art Multicore Architectures* – K. Datta i dr., SC 2008
 PDF: https://www.osti.gov/servlets/purl/1407060
 
 - **Zašto:** rad mjeri upravo naš najskuplji kernel – **3D šablon od 7 tačaka** (isti kao Jacobi za pritisak) – na više procesora i na GPU-u.
@@ -103,7 +92,7 @@ PDF: https://www.osti.gov/servlets/purl/1407060
   - kod GPU-a usko grlo može biti prenos preko PCIe sabirnice (zato mjerimo prenos posebno).
 - **Ne preuzimamo:** automatski tuner (auto-tuning) – za nas je dovoljno ručno probati nekoliko podjela posla (eksperiment E5).
 
-### 3.4 *Debunking the 100X GPU vs. CPU Myth* – V. W. Lee i dr. (Intel), ISCA 2010
+### 3.3 *Debunking the 100X GPU vs. CPU Myth* – V. W. Lee i dr. (Intel), ISCA 2010
 PDF: https://www.cs.umd.edu/class/fall2019/cmsc714/readings/Lee-GPU.pdf
 
 - **Zašto:** daje pravila za **pošteno poređenje CPU-a i GPU-a**, što je srž našeg eksperimenta E4 i hipoteze H4.
