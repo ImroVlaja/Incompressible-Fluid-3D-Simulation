@@ -1,8 +1,6 @@
-# Izvori – P10: 3D simulacija nekompresibilnog fluida
+# Izvori - P10: 3D simulacija nekompresibilnog fluida
 
 Ovdje su naučni radovi na kojima se zasniva projekat. Izabrano je **10 radova** u tri grupe – samo oni iz kojih zaista nešto koristimo. Za svaki rad piše **zašto je izabran**, **šta je u njemu bitno za nas** i **šta ne preuzimamo**.
-
-Svi radovi su besplatno dostupni kao PDF. Skripta `preuzmi_izvore.ps1` (Windows) ili `preuzmi_izvore.sh` (Linux/macOS/Git Bash) ih preuzima u odgovarajuće foldere. Direktni linkovi su i u tabeli ispod.
 
 | Folder | Šta pokriva |
 |---|---|
@@ -12,9 +10,9 @@ Svi radovi su besplatno dostupni kao PDF. Skripta `preuzmi_izvore.ps1` (Windows)
 
 ---
 
-## 1 Osnova algoritma – Stable Fluids
+## 1 Osnova algoritma - Stable Fluids
 
-### 1.1 *Stable Fluids* – J. Stam, SIGGRAPH 1999
+### 1.1 *Stable Fluids* - J. Stam, SIGGRAPH 1999
 PDF: https://pages.cs.wisc.edu/~chaol/data/cs777/stam-stable_fluids.pdf
 (rezervni link: https://cgweb.informatik.uni-freiburg.de/intern/seminar/gridFluids_StableFluids.pdf)
 
@@ -38,13 +36,13 @@ PDF: https://cs237d.stanford.edu/smoke.pdf
 
 - **Zašto:** model dima na kojem se zasnivaju scenariji S1–S3.
 - **Bitno za nas:** dim se računa Eulerovim jednačinama bez viskoznosti (zato je kod nas ν = 0). Sila uzgona zavisi od gustine dima i od temperature – S1/S2 koriste pojednostavljeni oblik, a S3 puni oblik s temperaturom. Rad prikazuje i dim koji struji oko sfere, što odgovara scenariju S2.
-- **Ne preuzimamo:** „vorticity confinement“ i kubnu interpolaciju – moguće proširenje, ali nije potrebno za paralelizaciju.
+
 
 ---
 
 ## 2 Pritisak i numerika
 
-### 2.1 *Fluid Simulation – SIGGRAPH 2007 Course Notes* – R. Bridson, M. Müller-Fischer
+### 2.1 *Fluid Simulation - SIGGRAPH 2007 Course Notes* - R. Bridson, M. Müller-Fischer
 PDF: https://www.cs.ubc.ca/~rbridson/fluidsimulation/fluids_notes.pdf
 
 - **Zašto:** besplatna verzija gradiva iz Bridsonove knjige *Fluid Simulation for Computer Graphics*. Najjasnije objašnjenje svakog koraka i najbolji vodič za pisanje koda.
@@ -54,7 +52,7 @@ PDF: https://www.cs.ubc.ca/~rbridson/fluidsimulation/fluids_notes.pdf
   - **pogl. 3:** semi-Lagrangeova advekcija, šta raditi kad tačka unazad izađe iz kutije, numerička difuzija;
   - **pogl. 4:** diskretna divergencija i gradijent na MAC mreži. Jednačina pritiska u kojoj je koeficijent ćelije jednak **broju susjeda koji nisu zid** – tačno naše `n` u Jacobijevoj formuli. Pritisak u zatvorenoj kutiji određen je do konstante. Rezidual i kriterij zaustavljanja;
   - **pogl. 5:** dim.
-- **Ne preuzimamo:** rješavač MICCG(0) iz pogl. 4 – brži je, ali njegov predkondicioner radi sekvencijalno, ćeliju po ćeliju (vidi i rad 2.3).
+
 
 ### 2.2 *A Parallel Multigrid Poisson Solver for Fluids Simulation on Large Grids* – A. McAdams, E. Sifakis, J. Teran, SCA 2010
 PDF: https://www.math.ucdavis.edu/~jteran/papers/MST10.pdf
@@ -63,13 +61,12 @@ PDF: https://www.math.ucdavis.edu/~jteran/papers/MST10.pdf
 - **Bitno za nas:**
   - rad navodi da se klasični predkondicioner s nepotpunom Cholesky faktorizacijom zbog unatrag-supstitucije ne može paralelizovati bez dodatnih izmjena. To je argument za naš izbor Jacobija;
   - rad prijavljuje vrijeme po iteraciji na 16 jezgara, što je primjer kako se rezultati rješavača izvještavaju.
-- **Ne preuzimamo:** multigrid predkondicioner – previše složen za ovaj obim. Spominjemo ga samo kao smjer za dalji rad.
 
 ---
 
 ## 3 Paralelizacija CPU i GPU
 
-### 3.1 *Fast Fluid Dynamics Simulation on the GPU* – M. Harris, GPU Gems, pogl. 38 (2004)
+### 3.1 *Fast Fluid Dynamics Simulation on the GPU* - M. Harris, GPU Gems, pogl. 38 (2004)
 PDF: https://cgweb.informatik.uni-freiburg.de/intern/seminar/gridFluids_GPU_Gems.pdf
 (službena HTML verzija: https://developer.nvidia.com/gpugems/GPUGems/gpugems_ch38.html)
 
@@ -82,17 +79,17 @@ PDF: https://cgweb.informatik.uni-freiburg.de/intern/seminar/gridFluids_GPU_Gems
   - Ovo je predložak za našu GPU implementaciju.
 - **Ne preuzimamo:** 2D i stari fragment shaderi (Cg). Mi prelazimo na 3D.
 
-### 3.2 *Stencil Computation Optimization and Auto-tuning on State-of-the-Art Multicore Architectures* – K. Datta i dr., SC 2008
+### 3.2 *Stencil Computation Optimization and Auto-tuning on State-of-the-Art Multicore Architectures* - K. Datta i dr., SC 2008
 PDF: https://www.osti.gov/servlets/purl/1407060
 
-- **Zašto:** rad mjeri upravo naš najskuplji kernel – **3D šablon od 7 tačaka** (isti kao Jacobi za pritisak) – na više procesora i na GPU-u.
+- **Zašto:** rad mjeri upravo naš najskuplji kernel - **3D šablon od 7 tačaka** (isti kao Jacobi za pritisak) - na više procesora i na GPU-u.
 - **Bitno za nas:**
   - naivna paralelna verzija na procesorima s kešom **ne skalira** dobro s brojem jezgara jer je ograničena memorijskom propusnošću (podrška za H3);
   - optimizacije koje pomažu: podjela mreže na blokove, „first-touch“ raspored memorije, SIMD;
   - kod GPU-a usko grlo može biti prenos preko PCIe sabirnice (zato mjerimo prenos posebno).
-- **Ne preuzimamo:** automatski tuner (auto-tuning) – za nas je dovoljno ručno probati nekoliko podjela posla (eksperiment E5).
 
-### 3.3 *Debunking the 100X GPU vs. CPU Myth* – V. W. Lee i dr. (Intel), ISCA 2010
+
+### 3.3 *Debunking the 100X GPU vs. CPU Myth* - V. W. Lee i dr. (Intel), ISCA 2010
 PDF: https://www.cs.umd.edu/class/fall2019/cmsc714/readings/Lee-GPU.pdf
 
 - **Zašto:** daje pravila za **pošteno poređenje CPU-a i GPU-a**, što je srž našeg eksperimenta E4 i hipoteze H4.
@@ -101,7 +98,7 @@ PDF: https://www.cs.umd.edu/class/fall2019/cmsc714/readings/Lee-GPU.pdf
   - za simulaciju fluida na 3D mreži (LBM) ubrzanje GPU-a je približno jednako omjeru memorijskih propusnosti dva uređaja (oko 5×), iako su raniji radovi tvrdili 114×;
   - globalna sinhronizacija na GPU-u zahtijeva ponovno pokretanje kernela i skupa je – kod nas je to barijera poslije svake Jacobijeve iteracije;
   - vrijeme prenosa podataka može bitno smanjiti ubrzanje.
-- **Šta iz toga slijedi za nas:** GPU poredimo s **najboljom OpenMP konfiguracijom**, a ne samo sa serijskom verzijom, i vrijeme prenosa prijavljujemo odvojeno.
+- **Šta iz toga slijedi za nas:** GPU poredimo s **najboljom OpenMP konfiguracijom**, a ne samo sa serijskom verzijom i vrijeme prenosa prijavljujemo odvojeno.
 
 ---
 
@@ -109,18 +106,13 @@ PDF: https://www.cs.umd.edu/class/fall2019/cmsc714/readings/Lee-GPU.pdf
 
 | Dio specifikacije | Izvori |
 |---|---|
-| Struktura koraka, advekcija, projekcija (pogl. 2–3) | 1.1, 1.2, 2.1 |
-| MAC mreža, divergencija, granice, jednačina pritiska | 2.1 (pogl. 2 i 4) |
-| Uzgon, scenariji S1–S4 | 1.3, 2.1 (pogl. 5) |
-| Jacobi i crveno-crni Gauss–Seidel, H5, E6 | 2.2, 1.2 (zašto ne Gauss–Seidel u istom nizu) |
+| Struktura koraka, advekcija, projekcija (pogl. 2-3) | 1.1, 1.2, 2.1 |
+| MAC mreža, divergencija, granice, jednačina pritiska | 2.1 |
+| Uzgon, scenariji S1–S4 | 1.3, 2.1 |
+| Jacobi i crveno-crni Gauss-Seidel, H5, E6 | 2.2, 1.2 (zašto ne Gauss–Seidel u istom nizu) |
 | H2 – pritisak je usko grlo | 2.3 |
 | GPU implementacija | 3.1, 3.2 |
-| H3 – CPU skaliranje ograničeno memorijom | 3.3, 3.4 |
-| H4 – kada se GPU isplati, pošteno poređenje | 3.4, 3.3 |
+| H3 – CPU skaliranje ograničeno memorijom | 3.2, 3.3 |
+| H4 – kada se GPU isplati, poređenje | 3.3, 3.2 |
 
-## Napomene
-
-- **Stamova knjiga** *The Art of Fluid Animation* (CRC Press, 2015) nije besplatno dostupna i nisam našao legalan PDF. Isti algoritam, s kompletnim kodom, nalazi se u radu 1.2, pa knjiga nije potrebna.
-- **Bridsonova knjiga** *Fluid Simulation for Computer Graphics* takođe nije besplatna. Zamjenjuju je njegove službene bilješke s kursa (rad 2.1).
-- **Chorin (1968)** i **Harlow i Welch (1965)** su originalni izvori za metodu projekcije i MAC mrežu. Obje ideje su objašnjene u radovima 1.1 i 2.1. Ako ih specifikacija citira, Chorinov rad je dostupan ovdje: https://www3.nd.edu/~zxu2/acms60790S13/Chorin-Projection.pdf
 - Autorska prava na PDF-ove imaju autori i izdavači. Ako je repozitorij javan, sigurnije je u njemu čuvati samo ovaj README i skriptu za preuzimanje, a same PDF-ove držati lokalno (npr. dodati `*.pdf` u `.gitignore`).
