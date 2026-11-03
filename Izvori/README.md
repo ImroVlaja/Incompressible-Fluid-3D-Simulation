@@ -56,16 +56,7 @@ PDF: https://www.cs.ubc.ca/~rbridson/fluidsimulation/fluids_notes.pdf
   - **pogl. 5:** dim.
 - **Ne preuzimamo:** rješavač MICCG(0) iz pogl. 4 – brži je, ali njegov predkondicioner radi sekvencijalno, ćeliju po ćeliju (vidi i rad 2.3).
 
-### 2.2 *A Multigrid Tutorial* (slajdovi) – W. L. Briggs, V. E. Henson
-PDF: https://www.sci.utah.edu/~beiwang/teaching/cs6210-fall-2016/mgtut.pdf
-
-- **Zašto:** kratko i vizuelno objašnjenje iterativnih metoda koje koristimo za pritisak.
-- **Bitno za nas:**
-  - Jacobi, težinski Jacobi, Gauss–Seidel i **crveno-crni Gauss–Seidel** (prvo parne, pa neparne tačke);
-  - grafici pokazuju da Jacobi brzo uklanja „nazubljenu“ grešku, ali da konvergencija zastaje kod glatke greške. To objašnjava zašto na većoj mreži treba više iteracija (hipoteza H5 i eksperiment E6).
-- **Ne preuzimamo:** sam multigrid – ostaje van opsega projekta.
-
-### 2.3 *A Parallel Multigrid Poisson Solver for Fluids Simulation on Large Grids* – A. McAdams, E. Sifakis, J. Teran, SCA 2010
+### 2.2 *A Parallel Multigrid Poisson Solver for Fluids Simulation on Large Grids* – A. McAdams, E. Sifakis, J. Teran, SCA 2010
 PDF: https://www.math.ucdavis.edu/~jteran/papers/MST10.pdf
 
 - **Zašto:** pokazuje da je **rješavanje pritiska najskuplji dio** simulacije na velikim mrežama i kako se paralelizuje na višejezgrenom procesoru. To je oslonac za hipotezu H2.
