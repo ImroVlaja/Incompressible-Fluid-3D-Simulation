@@ -1,0 +1,10 @@
+# Build
+build/
+out/
+.vs/
+CMakeUserPresets.json
+
+
+# Rezultati simulacije (folder ostaje u repou)
+output/*
+!output/.gitkeep
