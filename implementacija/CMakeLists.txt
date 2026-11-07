@@ -3,13 +3,14 @@ cmake_minimum_required(VERSION 3.20)
 project(FluidSim3D
     VERSION 0.1.0
     DESCRIPTION "P10 - 3D simulacija nekompresibilnog fluida (Stable Fluids, MAC mreza)"
-    LANGUAGES CXX)
+    LANGUAGES C CXX)
 
 
 
 # Opcije
 # ---------------------------------------------------------------------------
 option(FLUID_BUILD_TESTS "Prevedi GoogleTest testove (T1-T6)" ON)
+option(FLUID_WITH_ZLIB "zlib kompresija za binarni .vti izvoz (preuzima zlib 1.3.1, ~1 MB izvornog koda)" ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +33,36 @@ add_library(fluid_core STATIC
     src/VTKExporter.cpp
 )
 target_include_directories(fluid_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_definitions(fluid_core PRIVATE _CRT_SECURE_NO_WARNINGS)
+
+# zlib (samo za kompresovani .vti; isti algoritam koji koristi VTK-ov vtkZLibDataCompressor).
+# Prevodi se direktno iz izvornih fajlova: zlib-ov CMakeLists trazi CMake < 3.5, sto CMake 4 odbija.
+if(FLUID_WITH_ZLIB)
+    include(FetchContent)
+    FetchContent_Declare(
+        zlib_src
+        URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+        URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        SOURCE_SUBDIR _bez_cmake_   # samo preuzmi; bez add_subdirectory (vidi gore)
+    )
+    FetchContent_MakeAvailable(zlib_src)
+    add_library(fluid_zlib STATIC
+        ${zlib_src_SOURCE_DIR}/adler32.c  ${zlib_src_SOURCE_DIR}/compress.c
+        ${zlib_src_SOURCE_DIR}/crc32.c    ${zlib_src_SOURCE_DIR}/deflate.c
+        ${zlib_src_SOURCE_DIR}/inflate.c  ${zlib_src_SOURCE_DIR}/inffast.c
+        ${zlib_src_SOURCE_DIR}/inftrees.c ${zlib_src_SOURCE_DIR}/trees.c
+        ${zlib_src_SOURCE_DIR}/uncompr.c  ${zlib_src_SOURCE_DIR}/zutil.c)
+    target_include_directories(fluid_zlib PUBLIC ${zlib_src_SOURCE_DIR})
+    if(MSVC)
+        target_compile_options(fluid_zlib PRIVATE /W0)
+        target_compile_definitions(fluid_zlib PRIVATE _CRT_SECURE_NO_DEPRECATE _CRT_NONSTDC_NO_DEPRECATE)
+    endif()
+    target_link_libraries(fluid_core PUBLIC fluid_zlib)
+    target_compile_definitions(fluid_core PUBLIC FLUID_HAVE_ZLIB=1)
+else()
+    target_compile_definitions(fluid_core PUBLIC FLUID_HAVE_ZLIB=0)
+endif()
 
 if(MSVC)
     # /utf-8: komentari sadrze nasa slova; /permissive-: strogi standard

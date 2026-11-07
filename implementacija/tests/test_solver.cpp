@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <sstream>
 #include <fstream>
 #include <filesystem>
@@ -14,6 +17,10 @@
 #include "VTKExporter.h"
 #include "Grid3D.h"
 #include "SimConfig.h"
+
+#if FLUID_HAVE_ZLIB
+#include <zlib.h>
+#endif
 
 namespace {
     constexpr double kPi = 3.14159265358979323846;
@@ -2186,4 +2193,211 @@ TEST(VTKExport, ExportDoesNotModifyGrid) {
     EXPECT_EQ(s.grid().u, g0.u);
     EXPECT_EQ(s.grid().c, g0.c);
     EXPECT_EQ(s.grid().solid, g0.solid);
+}
+
+
+// ===========================================================================
+// Binarni .vti izvoz (appended raw, opciono zlib) i serija sa .pvd
+// ===========================================================================
+
+namespace {
+    // Dekodira jedan niz iz binarnog .vti koji pise VTKExporter::write (header_type UInt64).
+    // Vraca bajtove niza; prazan vektor ako niz ne postoji.
+    std::vector<std::uint8_t> appendedBytes(const std::string& file, const std::string& name) {
+        const std::size_t tag = file.find("Name=\"" + name + "\"");
+        if (tag == std::string::npos) return {};
+        const std::size_t tagEnd = file.find("/>", tag);
+        const std::size_t offset = std::stoull(xmlAttr(file.substr(tag, tagEnd - tag), "offset"));
+        const std::size_t base = file.find('_', file.find("<AppendedData")) + 1;
+        const bool zlib = file.find("compressor=\"vtkZLibDataCompressor\"") != std::string::npos;
+        const char* p = file.data() + base + offset;
+        auto u64 = [&](std::size_t i) { std::uint64_t v; std::memcpy(&v, p + 8 * i, 8); return v; };
+        std::vector<std::uint8_t> out;
+        if (!zlib) {
+            const std::uint64_t n = u64(0);
+            out.assign(p + 8, p + 8 + n);
+            return out;
+        }
+#if FLUID_HAVE_ZLIB
+        const std::uint64_t nb = u64(0), bs = u64(1), last = u64(2);
+        const char* data = p + 8 * (3 + nb);
+        for (std::uint64_t b = 0; b < nb; ++b) {
+            const std::uint64_t want = (b + 1 == nb && last != 0) ? last : bs;
+            std::vector<std::uint8_t> blk(static_cast<std::size_t>(want));
+            uLongf len = static_cast<uLongf>(want);
+            EXPECT_EQ(uncompress(blk.data(), &len, reinterpret_cast<const Bytef*>(data), static_cast<uLong>(u64(3 + b))), Z_OK);
+            EXPECT_EQ(len, want);
+            out.insert(out.end(), blk.begin(), blk.end());
+            data += u64(3 + b);
+        }
+#endif
+        return out;
+    }
+
+    template <class T>
+    std::vector<T> asVector(const std::vector<std::uint8_t>& bytes) {
+        std::vector<T> v(bytes.size() / sizeof(T));
+        if (!v.empty()) std::memcpy(v.data(), bytes.data(), v.size() * sizeof(T));
+        return v;
+    }
+
+    void advance(FluidSolver& s, int steps) {
+        for (int i = 0; i < steps; ++i) s.step();
+    }
+
+    void expectExactRoundTrip(const Grid3D& g, const std::string& file) {
+        std::vector<float> vel;
+        VTKExporter::cellCenterVelocity(g, vel);
+        EXPECT_EQ(asVector<float>(appendedBytes(file, "c")), g.c);   // bit-tacno, bez zaokruzivanja
+        EXPECT_EQ(asVector<float>(appendedBytes(file, "velocity")), vel);
+        EXPECT_EQ(appendedBytes(file, "solid"), g.solid);
+    }
+}  // namespace
+
+TEST(VTKBinary, RawRoundTripIsBitExact) {
+    TempDir     dir("raw");
+    FluidSolver s(makeScenario(ScenarioId::S2, 16));
+    advance(s, 5);
+    VTKExporter     e;
+    VtiWriteOptions o;
+    o.encoding = VtkEncoding::Raw;
+    ASSERT_TRUE(e.write(s.grid(), dir.file("r.vti"), o));
+    const std::string f = readTextFile(dir.file("r.vti"));
+    EXPECT_EQ(e.lastFileBytes(), f.size());
+    EXPECT_EQ(xmlAttr(f, "WholeExtent"), "0 16 0 16 0 16");
+    EXPECT_EQ(f.find("compressor"), std::string::npos);
+    expectExactRoundTrip(s.grid(), f);
+}
+
+#if FLUID_HAVE_ZLIB
+// N = 24: nizovi nisu visekratnik bloka (32 KiB); N = 32: c je tacno 4 puna bloka (zadnji blok = 0).
+TEST(VTKBinary, ZlibRoundTripIsBitExactIncludingFullLastBlock) {
+    for (int n : {24, 32}) {
+        TempDir     dir("zlib" + std::to_string(n));
+        FluidSolver s(makeScenario(ScenarioId::S2, n));
+        advance(s, 3);
+        VTKExporter     e;
+        VtiWriteOptions o;
+        o.encoding = VtkEncoding::Zlib;
+        ASSERT_TRUE(e.write(s.grid(), dir.file("z.vti"), o));
+        const std::string f = readTextFile(dir.file("z.vti"));
+        EXPECT_EQ(e.lastFileBytes(), f.size());
+        EXPECT_NE(f.find("compressor=\"vtkZLibDataCompressor\""), std::string::npos);
+        expectExactRoundTrip(s.grid(), f);
+
+        VTKExporter raw;
+        o.encoding = VtkEncoding::Raw;
+        ASSERT_TRUE(raw.write(s.grid(), dir.file("r.vti"), o));
+        EXPECT_LT(e.lastFileBytes(), raw.lastFileBytes());   // kompresija smanjuje fajl
+    }
+}
+#endif
+
+TEST(VTKBinary, OnlySelectedFieldsAreWritten) {
+    TempDir     dir("fields");
+    FluidSolver s(makeScenario(ScenarioId::S2, 8));
+    advance(s, 2);
+    VTKExporter     e;
+    VtiWriteOptions o;
+    ASSERT_TRUE(ExportFields::parse("c,solid", o.fields));
+    for (VtkEncoding enc : {VtkEncoding::Raw, VtkEncoding::Ascii}) {
+        o.encoding = enc;
+        ASSERT_TRUE(e.write(s.grid(), dir.file("f.vti"), o));
+        const std::string f = readTextFile(dir.file("f.vti"));
+        EXPECT_NE(f.find("Name=\"c\""), std::string::npos);
+        EXPECT_NE(f.find("Name=\"solid\""), std::string::npos);
+        EXPECT_EQ(f.find("Name=\"velocity\""), std::string::npos);
+        EXPECT_EQ(f.find("Vectors="), std::string::npos);
+    }
+}
+
+TEST(VTKBinary, ExportFieldsParse) {
+    ExportFields f;
+    EXPECT_TRUE(ExportFields::parse("velocity", f));
+    EXPECT_FALSE(f.c);
+    EXPECT_TRUE(f.velocity);
+    EXPECT_FALSE(f.solid);
+    EXPECT_EQ(f.str(), "velocity");
+    EXPECT_TRUE(ExportFields::parse("solid,c", f));
+    EXPECT_EQ(f.str(), "c,solid");
+    EXPECT_TRUE(ExportFields::parse("all", f));
+    EXPECT_EQ(f.str(), "c,velocity,solid");
+    EXPECT_FALSE(ExportFields::parse("c,pressure", f));
+    EXPECT_FALSE(ExportFields::parse("", f));
+    EXPECT_EQ(f.str(), "c,velocity,solid");   // neuspjesno parsiranje ne mijenja izlaz
+}
+
+TEST(VTKBinary, NonFiniteValuesAreWrittenAsZeroAndGridIsUnchanged) {
+    TempDir     dir("nanbin");
+    FluidSolver s(makeScenario(ScenarioId::S0, 4));
+    Grid3D& g = s.grid();
+    g.c[5] = std::numeric_limits<float>::quiet_NaN();
+    g.c[6] = std::numeric_limits<float>::infinity();
+    g.u[g.idxU(1, 1, 1)] = -std::numeric_limits<float>::infinity();
+    const std::vector<float> u0 = g.u;
+    VTKExporter     e;
+    VtiWriteOptions o;
+    o.encoding = VtkEncoding::Raw;
+    ASSERT_TRUE(e.write(g, dir.file("n.vti"), o));
+    const std::string f = readTextFile(dir.file("n.vti"));
+    const std::vector<float> c = asVector<float>(appendedBytes(f, "c"));
+    ASSERT_EQ(c.size(), g.cellCount());
+    EXPECT_EQ(c[5], 0.0f);
+    EXPECT_EQ(c[6], 0.0f);
+    for (float x : asVector<float>(appendedBytes(f, "velocity"))) ASSERT_TRUE(std::isfinite(x));
+    EXPECT_TRUE(std::isnan(g.c[5]));   // izvoz ne dira mrezu
+    EXPECT_TRUE(std::isinf(g.u[g.idxU(1, 1, 1)]));
+    EXPECT_EQ(g.u.size(), u0.size());
+}
+
+TEST(VTKBinary, WriteFailsForBadPathOrNoFields) {
+    TempDir         dir("badbin");
+    FluidSolver     s(makeScenario(ScenarioId::S0, 4));
+    VTKExporter     e;
+    VtiWriteOptions o;
+    EXPECT_FALSE(e.write(s.grid(), "", o));
+    EXPECT_FALSE(e.write(s.grid(), dir.path.string(), o));   // putanja je folder
+    o.fields.c = o.fields.velocity = o.fields.solid = false;
+    EXPECT_FALSE(e.write(s.grid(), dir.file("x.vti"), o));
+}
+
+// Serija: folder se pravi jednom, .pvd navodi sve frameove sa fizickim vremenom, bajtovi se poklapaju.
+TEST(VTKSeries, WritesFramesAndPvdCollection) {
+    TempDir     dir("series");
+    FluidSolver s(makeScenario(ScenarioId::S1, 8));
+    const std::string out = (dir.path / "a" / "b").string();
+    {
+        VtiSeriesWriter w(out, "S1", 8, VtiWriteOptions{});
+        ASSERT_TRUE(w.open());
+        for (int step : {0, 10, 20, 25}) {
+            while (s.stepCount() < step) s.step();
+            ASSERT_TRUE(w.writeFrame(s.grid(), step, step * 0.005));
+        }
+        ASSERT_TRUE(w.finish());
+        EXPECT_EQ(w.frames(), 4);
+        EXPECT_EQ(w.lastStep(), 25);
+        EXPECT_EQ(fs::path(w.firstPath()).filename().string(), "fluid_S1_N8_000000.vti");
+        EXPECT_EQ(fs::path(w.lastPath()).filename().string(), "fluid_S1_N8_000025.vti");
+
+        std::uintmax_t onDisk = 0;
+        for (const auto& entry : fs::directory_iterator(out)) onDisk += entry.file_size();
+        EXPECT_EQ(w.bytes(), onDisk);
+        EXPECT_GT(w.seconds(), 0.0);
+    }
+    const std::string pvd = readTextFile((fs::path(out) / "fluid_S1_N8.pvd").string());
+    EXPECT_NE(pvd.find("type=\"Collection\""), std::string::npos);
+    EXPECT_EQ(countOf(pvd, "<DataSet "), 4u);
+    EXPECT_NE(pvd.find("timestep=\"0.05\" group=\"\" part=\"0\" file=\"fluid_S1_N8_000010.vti\""), std::string::npos);
+    EXPECT_NE(pvd.find("timestep=\"0.125\" group=\"\" part=\"0\" file=\"fluid_S1_N8_000025.vti\""), std::string::npos);
+}
+
+// Destruktor upisuje .pvd i kad finish() nije pozvan (npr. rani izlaz zbog greske).
+TEST(VTKSeries, DestructorWritesPvd) {
+    TempDir     dir("series2");
+    FluidSolver s(makeScenario(ScenarioId::S0, 4));
+    {
+        VtiSeriesWriter w(dir.path.string(), "S0", 4, VtiWriteOptions{});
+        ASSERT_TRUE(w.writeFrame(s.grid(), 0, 0.0));
+    }
+    EXPECT_TRUE(fs::exists(dir.path / "fluid_S0_N4.pvd"));
 }

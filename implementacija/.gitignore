@@ -8,3 +8,7 @@ CMakeUserPresets.json
 # Rezultati simulacije (folder ostaje u repou)
 output/*
 !output/.gitkeep
+
+# Benchmark i Python kes
+bench_out/
+__pycache__/
