@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <sstream>
+#include <fstream>
+#include <filesystem>
 #include <limits>
 #include <string>
 #include <random>
@@ -8,6 +11,7 @@
 #include <stdexcept>
 
 #include "FluidSolver.h"
+#include "VTKExporter.h"
 #include "Grid3D.h"
 #include "SimConfig.h"
 
@@ -1859,4 +1863,327 @@ TEST(PhaseTiming, DiagnosticsDoNotChangeSimulationResult) {
     EXPECT_EQ(a.grid().w, b.grid().w);
     EXPECT_EQ(a.grid().c, b.grid().c);
     EXPECT_EQ(a.grid().p, b.grid().p);
+}
+
+
+// ===========================================================================
+// VTK izvoz (.vti za ParaView)
+// ===========================================================================
+
+namespace {
+    namespace fs = std::filesystem;
+
+    // Privremeni folder za jedan test; brise se na kraju.
+    struct TempDir {
+        fs::path path;
+        explicit TempDir(const std::string& name) {
+            path = fs::temp_directory_path() / ("fluid_vtk_test_" + name);
+            fs::remove_all(path);
+            fs::create_directories(path);
+        }
+        ~TempDir() {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+        std::string file(const std::string& name) const { return (path / name).string(); }
+    };
+
+    std::string readTextFile(const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        return ss.str();
+    }
+
+    // Tekst izmedju '>' otvarajuceg taga DataArray sa datim imenom i '</DataArray>'.
+    std::string arrayText(const std::string& xml, const std::string& name) {
+        const std::size_t at = xml.find("Name=\"" + name + "\"");
+        if (at == std::string::npos) return {};
+        const std::size_t begin = xml.find('>', at) + 1;
+        const std::size_t end = xml.find("</DataArray>", begin);
+        return xml.substr(begin, end - begin);
+    }
+
+    std::vector<double> arrayValues(const std::string& xml, const std::string& name) {
+        std::istringstream in(arrayText(xml, name));
+        std::vector<double> v;
+        double x;
+        while (in >> x) v.push_back(x);
+        return v;
+    }
+
+    // Vrijednost atributa (npr. WholeExtent) iz prvog taga u kojem se javlja.
+    std::string xmlAttr(const std::string& xml, const std::string& attr) {
+        // razmak ispred imena: "Extent" ne smije pogoditi unutar "WholeExtent"
+        const std::string key = " " + attr + "=\"";
+        const std::size_t at = xml.find(key);
+        if (at == std::string::npos) return {};
+        const std::size_t b = at + key.size();
+        return xml.substr(b, xml.find('"', b) - b);
+    }
+
+    std::size_t countOf(const std::string& text, const std::string& what) {
+        std::size_t n = 0;
+        for (std::size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + what.size())) ++n;
+        return n;
+    }
+}  // namespace
+
+TEST(VTKExport, WritesWellFormedFileAndReturnsTrue) {
+    TempDir     dir("basic");
+    FluidSolver s(makeScenario(ScenarioId::S1, 8));
+    const std::string path = dir.file("a.vti");
+    ASSERT_TRUE(VTKExporter::writeVTI(s.grid(), path));
+    ASSERT_TRUE(fs::exists(path));
+    const std::string xml = readTextFile(path);
+    EXPECT_EQ(xml.rfind("<?xml", 0), 0u);
+    EXPECT_NE(xml.find("<VTKFile type=\"ImageData\""), std::string::npos);
+    EXPECT_NE(xml.find("byte_order=\"LittleEndian\""), std::string::npos);
+    EXPECT_NE(xml.find("</VTKFile>"), std::string::npos);
+    // tacno tri polja, svi tagovi zatvoreni
+    EXPECT_EQ(countOf(xml, "<DataArray"), 3u);
+    EXPECT_EQ(countOf(xml, "</DataArray>"), 3u);
+    EXPECT_EQ(countOf(xml, "<Piece"), countOf(xml, "</Piece>"));
+    EXPECT_EQ(countOf(xml, "<CellData"), countOf(xml, "</CellData>"));
+}
+
+// N celija po osi -> N+1 tacaka: extent 0..N, razmak h, pocetak (0,0,0).
+TEST(VTKExport, HeaderDescribesGrid) {
+    TempDir     dir("header");
+    const int   n = 16;
+    FluidSolver s(makeScenario(ScenarioId::S0, n));
+    ASSERT_TRUE(VTKExporter::writeVTI(s.grid(), dir.file("h.vti")));
+    const std::string xml = readTextFile(dir.file("h.vti"));
+    EXPECT_EQ(xmlAttr(xml, "WholeExtent"), "0 16 0 16 0 16");
+    EXPECT_EQ(xmlAttr(xml, "Extent"), "0 16 0 16 0 16");
+    EXPECT_EQ(xmlAttr(xml, "Origin"), "0 0 0");
+    std::istringstream sp(xmlAttr(xml, "Spacing"));
+    double hx = 0, hy = 0, hz = 0;
+    sp >> hx >> hy >> hz;
+    EXPECT_NEAR(hx, 1.0 / n, 1e-9);
+    EXPECT_NEAR(hy, 1.0 / n, 1e-9);
+    EXPECT_NEAR(hz, 1.0 / n, 1e-9);
+    // kutija je 1 m x 1 m x 1 m: n * h = 1
+    EXPECT_NEAR(hx * n, 1.0, 1e-6);
+}
+
+TEST(VTKExport, ArraysHaveDeclaredNamesTypesAndSizes) {
+    TempDir     dir("sizes");
+    const int   n = 12;
+    FluidSolver s(makeScenario(ScenarioId::S2, n));
+    ASSERT_TRUE(VTKExporter::writeVTI(s.grid(), dir.file("s.vti")));
+    const std::string xml = readTextFile(dir.file("s.vti"));
+    const std::size_t cells = static_cast<std::size_t>(n) * n * n;
+    EXPECT_EQ(arrayValues(xml, "c").size(), cells);
+    EXPECT_EQ(arrayValues(xml, "velocity").size(), 3 * cells);
+    EXPECT_EQ(arrayValues(xml, "solid").size(), cells);
+    EXPECT_NE(xml.find("Name=\"velocity\" NumberOfComponents=\"3\""), std::string::npos);
+    EXPECT_NE(xml.find("Name=\"c\" NumberOfComponents=\"1\""), std::string::npos);
+    EXPECT_NE(xml.find("type=\"UInt8\" Name=\"solid\""), std::string::npos);
+    EXPECT_NE(xml.find("Scalars=\"c\" Vectors=\"velocity\""), std::string::npos);
+}
+
+// c se upisuje u redoslijedu mreze: x najbrze, pa y, pa z (kao VTK ocekuje).
+TEST(VTKExport, SmokeIsWrittenInCellOrder) {
+    TempDir     dir("smoke");
+    const int   n = 8;
+    FluidSolver s(makeScenario(ScenarioId::S0, n));
+    Grid3D& g = s.grid();
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> dist(0.0f, 1.0f);
+    for (float& x : g.c) x = dist(rng);
+    ASSERT_TRUE(VTKExporter::writeVTI(g, dir.file("c.vti")));
+    const std::vector<double> c = arrayValues(readTextFile(dir.file("c.vti")), "c");
+    ASSERT_EQ(c.size(), g.cellCount());
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const std::size_t idx = static_cast<std::size_t>(i) + n * (static_cast<std::size_t>(j) + n * k);
+                ASSERT_NEAR(c[idx], g.c[g.idxC(i, j, k)], 1e-6);
+            }
+}
+
+// Pojedinacne stranice: provjerava se sparivanje stranica i redoslijed komponenti (vx, vy, vz).
+TEST(VTKExport, VelocityIsAveragedFromTwoFacesPerAxis) {
+    TempDir     dir("vel1");
+    const int   n = 4;
+    FluidSolver s(makeScenario(ScenarioId::S0, n));
+    Grid3D& g = s.grid();
+    g.u[g.idxU(1, 0, 0)] = 1.0f;   // dira celije (0,0,0) i (1,0,0) po x
+    g.v[g.idxV(0, 1, 0)] = 2.0f;   // celije (0,0,0) i (0,1,0) po y
+    g.w[g.idxW(0, 0, 1)] = 4.0f;   // celije (0,0,0) i (0,0,1) po z
+    ASSERT_TRUE(VTKExporter::writeVTI(g, dir.file("v.vti")));
+    const std::vector<double> v = arrayValues(readTextFile(dir.file("v.vti")), "velocity");
+    ASSERT_EQ(v.size(), 3 * g.cellCount());
+    auto at = [&](int i, int j, int k, int comp) { return v[3 * g.idxC(i, j, k) + comp]; };
+
+    EXPECT_NEAR(at(0, 0, 0, 0), 0.5, 1e-6);  EXPECT_NEAR(at(0, 0, 0, 1), 1.0, 1e-6);  EXPECT_NEAR(at(0, 0, 0, 2), 2.0, 1e-6);
+    EXPECT_NEAR(at(1, 0, 0, 0), 0.5, 1e-6);  EXPECT_NEAR(at(1, 0, 0, 1), 0.0, 1e-6);  EXPECT_NEAR(at(1, 0, 0, 2), 0.0, 1e-6);
+    EXPECT_NEAR(at(0, 1, 0, 0), 0.0, 1e-6);  EXPECT_NEAR(at(0, 1, 0, 1), 1.0, 1e-6);  EXPECT_NEAR(at(0, 1, 0, 2), 0.0, 1e-6);
+    EXPECT_NEAR(at(0, 0, 1, 0), 0.0, 1e-6);  EXPECT_NEAR(at(0, 0, 1, 1), 0.0, 1e-6);  EXPECT_NEAR(at(0, 0, 1, 2), 2.0, 1e-6);
+    EXPECT_NEAR(at(2, 2, 2, 0), 0.0, 1e-6);
+}
+
+// Za svaku celiju: srednja vrijednost dvije stranice (nezavisan racun u testu, slucajno polje).
+TEST(VTKExport, VelocityMatchesIndependentAveragingForEveryCell) {
+    TempDir     dir("vel2");
+    const int   n = 8;
+    FluidSolver s(makeScenario(ScenarioId::S0, n));
+    Grid3D& g = s.grid();
+    fillRandomVelocity(g, 21);
+    ASSERT_TRUE(VTKExporter::writeVTI(g, dir.file("v.vti")));
+    const std::vector<double> v = arrayValues(readTextFile(dir.file("v.vti")), "velocity");
+    ASSERT_EQ(v.size(), 3 * g.cellCount());
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const std::size_t b = 3 * g.idxC(i, j, k);
+                ASSERT_NEAR(v[b + 0], 0.5 * (g.u[g.idxU(i, j, k)] + g.u[g.idxU(i + 1, j, k)]), 1e-5);
+                ASSERT_NEAR(v[b + 1], 0.5 * (g.v[g.idxV(i, j, k)] + g.v[g.idxV(i, j + 1, k)]), 1e-5);
+                ASSERT_NEAR(v[b + 2], 0.5 * (g.w[g.idxW(i, j, k)] + g.w[g.idxW(i, j, k + 1)]), 1e-5);
+            }
+}
+
+// Linearno polje u = a*x: usrednjena brzina u centru celije je tacno a * x_centra.
+TEST(VTKExport, LinearVelocityGivesExactCellCenterValues) {
+    const int   n = 16;
+    FluidSolver s(makeScenario(ScenarioId::S0, n));
+    Grid3D& g = s.grid();
+    fillLinear(g, g.u, Stagger::U, 2.0f, 0.0f, 0.0f);
+    fillLinear(g, g.v, Stagger::V, 0.0f, -3.0f, 0.0f);
+    fillLinear(g, g.w, Stagger::W, 0.0f, 0.0f, 5.0f);
+    std::vector<float> v;
+    VTKExporter::cellCenterVelocity(g, v);
+    ASSERT_EQ(v.size(), 3 * g.cellCount());
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const Vec3 x = g.cellCenter(i, j, k);
+                const std::size_t b = 3 * g.idxC(i, j, k);
+                ASSERT_NEAR(v[b + 0], 2.0f * x.x, 1e-5f);
+                ASSERT_NEAR(v[b + 1], -3.0f * x.y, 1e-5f);
+                ASSERT_NEAR(v[b + 2], 5.0f * x.z, 1e-5f);
+            }
+}
+
+TEST(VTKExport, ZeroVelocityGivesZeroCellVelocity) {
+    FluidSolver s(makeScenario(ScenarioId::S1, 8));
+    std::vector<float> v;
+    VTKExporter::cellCenterVelocity(s.grid(), v);
+    ASSERT_EQ(v.size(), 3 * s.grid().cellCount());
+    for (float x : v) ASSERT_EQ(x, 0.0f);
+}
+
+// Maska prepreke: 1 u cvrstim celijama (S2), nigdje u S1.
+TEST(VTKExport, SolidMaskIsWritten) {
+    TempDir dir("solid");
+    {
+        FluidSolver s(makeScenario(ScenarioId::S2, 16));
+        ASSERT_TRUE(VTKExporter::writeVTI(s.grid(), dir.file("s2.vti")));
+        const std::vector<double> m = arrayValues(readTextFile(dir.file("s2.vti")), "solid");
+        const Grid3D& g = s.grid();
+        ASSERT_EQ(m.size(), g.cellCount());
+        std::size_t ones = 0;
+        for (std::size_t i = 0; i < m.size(); ++i) {
+            ASSERT_EQ(m[i], static_cast<double>(g.solid[i] ? 1 : 0));
+            ones += m[i] == 1.0;
+        }
+        EXPECT_EQ(ones, g.solidCount());
+        EXPECT_GT(ones, 0u);
+    }
+    {
+        FluidSolver s(makeScenario(ScenarioId::S1, 16));
+        ASSERT_TRUE(VTKExporter::writeVTI(s.grid(), dir.file("s1.vti")));
+        for (double x : arrayValues(readTextFile(dir.file("s1.vti")), "solid")) ASSERT_EQ(x, 0.0);
+    }
+}
+
+// NaN/Inf se ne upisuju kao tekst "nan"/"inf" (ParaView ih ne cita), nego kao 0.
+TEST(VTKExport, NonFiniteValuesAreWrittenAsZero) {
+    TempDir     dir("nan");
+    FluidSolver s(makeScenario(ScenarioId::S0, 4));
+    Grid3D& g = s.grid();
+    g.c[5] = std::numeric_limits<float>::quiet_NaN();
+    g.c[6] = std::numeric_limits<float>::infinity();
+    g.u[g.idxU(1, 1, 1)] = -std::numeric_limits<float>::infinity();
+    g.v[3] = std::numeric_limits<float>::quiet_NaN();
+    ASSERT_TRUE(VTKExporter::writeVTI(g, dir.file("n.vti")));
+    std::string xml = readTextFile(dir.file("n.vti"));
+    for (char& ch : xml) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    EXPECT_EQ(xml.find("nan"), std::string::npos);
+    EXPECT_EQ(xml.find("inf"), std::string::npos);
+    const std::vector<double> c = arrayValues(readTextFile(dir.file("n.vti")), "c");
+    ASSERT_EQ(c.size(), g.cellCount());
+    EXPECT_EQ(c[5], 0.0);
+    EXPECT_EQ(c[6], 0.0);
+}
+
+// Nedostajuci folderi se prave sami; postojeci fajl se prepisuje.
+TEST(VTKExport, CreatesMissingFoldersAndOverwritesExistingFile) {
+    TempDir     dir("mk");
+    FluidSolver s(makeScenario(ScenarioId::S0, 4));
+    const std::string path = (dir.path / "a" / "b" / "frame.vti").string();
+    ASSERT_TRUE(VTKExporter::writeVTI(s.grid(), path));
+    ASSERT_TRUE(fs::exists(path));
+
+    s.grid().c[0] = 0.75f;
+    ASSERT_TRUE(VTKExporter::writeVTI(s.grid(), path));
+    EXPECT_NEAR(arrayValues(readTextFile(path), "c")[0], 0.75, 1e-6);
+}
+
+TEST(VTKExport, ReturnsFalseWhenFileCannotBeWritten) {
+    TempDir     dir("bad");
+    FluidSolver s(makeScenario(ScenarioId::S0, 4));
+    EXPECT_FALSE(VTKExporter::writeVTI(s.grid(), ""));                 // prazna putanja
+    EXPECT_FALSE(VTKExporter::writeVTI(s.grid(), dir.path.string()));  // putanja je folder
+    // folder koji se ne moze napraviti jer je na tom mjestu obican fajl
+    const std::string blocker = dir.file("blocker");
+    { std::ofstream(blocker) << "x"; }
+    EXPECT_FALSE(VTKExporter::writeVTI(s.grid(), (fs::path(blocker) / "sub" / "f.vti").string()));
+}
+
+// Naziv slike: fluid_<scenarij>_N<n>_<korak sa 6 cifara>.vti (ParaView grupise u seriju).
+TEST(VTKExport, FramePathFormat) {
+    const fs::path p(VTKExporter::framePath("output", "S1", 32, 100));
+    EXPECT_EQ(p.filename().string(), "fluid_S1_N32_000100.vti");
+    EXPECT_EQ(p.parent_path().string(), "output");
+    EXPECT_EQ(fs::path(VTKExporter::framePath("x", "S4", 128, 0)).filename().string(), "fluid_S4_N128_000000.vti");
+    EXPECT_EQ(fs::path(VTKExporter::framePath("x", "S2", 64, 123456)).filename().string(), "fluid_S2_N64_123456.vti");
+}
+
+// Dopunjavanje nulama: abecedni redoslijed fajlova = redoslijed koraka.
+TEST(VTKExport, FrameNamesSortInStepOrder) {
+    std::vector<std::string> names;
+    for (int step : {0, 5, 9, 10, 100, 1000, 20000})
+        names.push_back(fs::path(VTKExporter::framePath("d", "S1", 32, step)).filename().string());
+    EXPECT_TRUE(std::is_sorted(names.begin(), names.end()));
+}
+
+// Stvarna simulacija: S2 poslije 20 koraka, polja su konacna, c u [0,1], brzina nije nula.
+TEST(VTKExport, ExportsRealSimulationState) {
+    TempDir     dir("real");
+    FluidSolver s(makeScenario(ScenarioId::S2, 16));
+    for (int i = 0; i < 20; ++i) s.step();
+    ASSERT_TRUE(VTKExporter::writeVTI(s.grid(), dir.file("r.vti")));
+    const std::string xml = readTextFile(dir.file("r.vti"));
+    const std::vector<double> c = arrayValues(xml, "c");
+    const std::vector<double> v = arrayValues(xml, "velocity");
+    ASSERT_EQ(c.size(), s.grid().cellCount());
+    double cmax = 0.0, vmax = 0.0;
+    for (double x : c) { ASSERT_GE(x, 0.0); ASSERT_LE(x, 1.0 + 1e-6); cmax = std::max(cmax, x); }
+    for (double x : v) { ASSERT_TRUE(std::isfinite(x)); vmax = std::max(vmax, std::abs(x)); }
+    EXPECT_GT(cmax, 0.5);   // dim je prisutan
+    EXPECT_GT(vmax, 0.0);   // fluid se krece (uzgon)
+}
+
+// Izvoz ne mijenja stanje simulacije.
+TEST(VTKExport, ExportDoesNotModifyGrid) {
+    TempDir     dir("const");
+    FluidSolver s(makeScenario(ScenarioId::S2, 12));
+    for (int i = 0; i < 5; ++i) s.step();
+    const Grid3D g0 = s.grid();
+    ASSERT_TRUE(VTKExporter::writeVTI(s.grid(), dir.file("x.vti")));
+    EXPECT_EQ(s.grid().u, g0.u);
+    EXPECT_EQ(s.grid().c, g0.c);
+    EXPECT_EQ(s.grid().solid, g0.solid);
 }
