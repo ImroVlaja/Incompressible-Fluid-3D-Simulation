@@ -31,7 +31,7 @@ try:
     _HERE = os.path.dirname(os.path.abspath(__file__))
 except NameError:                                  # "Run Script" u nekim verzijama nema __file__
     _HERE = os.getcwd()
-SOURCE = os.path.join(_HERE, "..", "output", "fluid_S2_N64.pvd")   # <-- PROMIJENI (.pvd, .vtkhdf ili *.vti)
+SOURCE = os.path.join(_HERE, "..", "output", "fluid_S0_N64.pvd")   # <-- PROMIJENI (.pvd, .vtkhdf ili *.vti)
 MODE = "iso"                                      # "iso" ili "volume"
 SAVE_FRAMES = False                               # True: snimi PNG sliku za svaki korak
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(SOURCE)), "frames")
@@ -148,10 +148,11 @@ if MODE == "iso":
         obstacle.ContourBy = ["POINTS", "solid"]
         obstacle.Isosurfaces = [0.5]
         obs_disp = Show(obstacle, view)
-        ColorBy(obs_disp, None)
+
+        obs_disp.ColorArrayName = ["POINTS", ""]
         obs_disp.AmbientColor = [0.78, 0.78, 0.82]
         obs_disp.DiffuseColor = [0.78, 0.78, 0.82]
-        obs_disp.Specular = 0.6
+        obs_disp.Specular = 0.6 
 
 elif MODE == "volume":
     vol = Show(pts, view)
