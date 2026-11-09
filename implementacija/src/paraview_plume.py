@@ -31,7 +31,7 @@ try:
     _HERE = os.path.dirname(os.path.abspath(__file__))
 except NameError:                                  # "Run Script" u nekim verzijama nema __file__
     _HERE = os.getcwd()
-SOURCE = os.path.join(_HERE, "..", "output", "fluid_S0_N64.pvd")   # <-- PROMIJENI (.pvd, .vtkhdf ili *.vti)
+SOURCE = os.path.join(_HERE, "..", "output", "fluid_S1_N32.pvd")   # <-- PROMIJENI (.pvd, .vtkhdf ili *.vti)
 MODE = "iso"                                      # "iso" ili "volume"
 SAVE_FRAMES = False                               # True: snimi PNG sliku za svaki korak
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(SOURCE)), "frames")

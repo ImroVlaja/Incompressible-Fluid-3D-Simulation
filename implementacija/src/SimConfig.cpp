@@ -66,7 +66,7 @@ SimConfig makeScenario(ScenarioId id, int n) {
             cfg.useTemperature = true;
             cfg.alpha          = 0.3f;
             cfg.beta           = 3.0f;
-            cfg.coolingK       = 0.5f;
+            cfg.coolingK       = 2.5f; //testiranje pada temperature prije je bila 0.5 bog visine je povecana
             cfg.hasSource      = true;
             cfg.source         = smokeSource;
             break;

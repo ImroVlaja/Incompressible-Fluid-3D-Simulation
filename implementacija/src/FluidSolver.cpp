@@ -90,7 +90,7 @@ void FluidSolver::buildSourceCells() {
 // -------------------------------------------------------------
 void FluidSolver::applySource() {
     for (std::size_t idx : sourceCells_) {
-        grid_.c[idx] = 1.0f;
+        grid_.c[idx] = 1.0f; 
         if (cfg_.useTemperature) grid_.theta[idx] = 1.0f;
     }
 }
