@@ -14,6 +14,8 @@ struct Sphere {
     }
 };
 
+enum class AdvectionScheme { SemiLagrange, MacCormack, BFECC };
+
 struct SimConfig {
     ScenarioId  id = ScenarioId::S0;
     std::string name = "S0";
@@ -45,6 +47,10 @@ struct SimConfig {
     Sphere source;          // c = 1 (i theta = 1) u svakom koraku
     bool  hasObstacle = false;
     Sphere obstacle;        // cvrsta kugla
+
+    AdvectionScheme advection = AdvectionScheme::SemiLagrange; // MacCormack ili BFECC za ostriji dim
+    bool            rk2Backtrace = false;                         // true = RK2 (midpoint) umjesto Eulera
+    float           vorticityEps = 0.0f;                          // 0 = iskljuceno; tipicno 1–5
 };
 
 // Pravi konfiguraciju za dati scenarij i velicinu mreze.

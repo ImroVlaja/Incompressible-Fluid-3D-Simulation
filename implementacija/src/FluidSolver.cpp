@@ -90,7 +90,7 @@ void FluidSolver::buildSourceCells() {
 // -------------------------------------------------------------
 void FluidSolver::applySource() {
     for (std::size_t idx : sourceCells_) {
-        grid_.c[idx] = 1.0f; 
+        grid_.c[idx] = 1.0f;
         if (cfg_.useTemperature) grid_.theta[idx] = 1.0f;
     }
 }
@@ -285,59 +285,75 @@ void FluidSolver::projectVelocity() {
 }
 
 
-// Faza 1 - Advekcija (semi-Lagrange), formula (3): xb = x - dt * u(x)
-// Nova vrijednost u tacki x je stara vrijednost u xb (trilinearna interpolacija).
-// Sve se cita iz polja s pocetka koraka, a pise u druge bafere (u2_, ...);
-// tek na kraju se baferi zamijene. Zato su tacke medjusobno nezavisne.
+// Faza 1 - Advekcija
 // ---------------------------------------------------------------------------
-float FluidSolver::interpolate(const std::vector<float>& f, Stagger where, Vec3 x) const {
-    const int   n = grid_.n();
-    const float h = grid_.h();
+// Trilinearna interpolacija. Ako su lo/hi zadani, vraca se i min/max od 8 susjednih uzoraka
+// (limiter za MacCormack/BFECC). Aritmetika interpolacije je ista kao u staroj verziji,
+// pa je semi-Lagrange rezultat bit-tacno isti.
+namespace {
+    float sampleField(const std::vector<float>& f, int n, float h, Stagger where, Vec3 x,
+        float* lo = nullptr, float* hi = nullptr) {
+        // dimenzije polja i ofset prvog uzorka (u jedinicama h): celije su na (i + 0.5) h,
+        // u-stranice na i h po x, v po y, w po z - isto kao uPos/vPos/wPos u Grid3D.
+        int   nx = n, ny = n, nz = n;
+        float ox = 0.5f, oy = 0.5f, oz = 0.5f;
+        switch (where) {
+        case Stagger::U: nx = n + 1; ox = 0.0f; break;
+        case Stagger::V: ny = n + 1; oy = 0.0f; break;
+        case Stagger::W: nz = n + 1; oz = 0.0f; break;
+        case Stagger::Cell: break;
+        }
 
-    // dimenzije polja i ofset prvog uzorka (u jedinicama h): celije su na (i + 0.5) h,
-    // u-stranice na i h po x, v po y, w po z - isto kao uPos/vPos/wPos u Grid3D.
-    int   nx = n, ny = n, nz = n;
-    float ox = 0.5f, oy = 0.5f, oz = 0.5f;
-    switch (where) {
-    case Stagger::U: nx = n + 1; ox = 0.0f; break;
-    case Stagger::V: ny = n + 1; oy = 0.0f; break;
-    case Stagger::W: nz = n + 1; oz = 0.0f; break;
-    case Stagger::Cell: break;
+        // 1) tacka ostaje unutar kutije (zid ne propusta dim ni temperaturu)
+        x.x = std::min(std::max(x.x, 0.0f), 1.0f);
+        x.y = std::min(std::max(x.y, 0.0f), 1.0f);
+        x.z = std::min(std::max(x.z, 0.0f), 1.0f);
+
+        // 2) koordinate u mrezi uzoraka, ogranicene na [0, dim-1] da 8 susjeda uvijek postoji
+        const float gx = std::min(std::max(x.x / h - ox, 0.0f), static_cast<float>(nx - 1));
+        const float gy = std::min(std::max(x.y / h - oy, 0.0f), static_cast<float>(ny - 1));
+        const float gz = std::min(std::max(x.z / h - oz, 0.0f), static_cast<float>(nz - 1));
+
+        const int i0 = std::min(static_cast<int>(gx), std::max(nx - 2, 0));
+        const int j0 = std::min(static_cast<int>(gy), std::max(ny - 2, 0));
+        const int k0 = std::min(static_cast<int>(gz), std::max(nz - 2, 0));
+        const int i1 = std::min(i0 + 1, nx - 1);
+        const int j1 = std::min(j0 + 1, ny - 1);
+        const int k1 = std::min(k0 + 1, nz - 1);
+        const float tx = gx - static_cast<float>(i0);
+        const float ty = gy - static_cast<float>(j0);
+        const float tz = gz - static_cast<float>(k0);
+
+        // raspored u memoriji: i najbrze, pa j, pa k (isto kao idxC/idxU/idxV/idxW)
+        auto at = [&](int i, int j, int k) {
+            return f[static_cast<std::size_t>(i) + static_cast<std::size_t>(nx) *
+                (static_cast<std::size_t>(j) + static_cast<std::size_t>(ny) * k)];
+            };
+        // a + t (b - a): za a == b daje tacno a (konstantno polje ostaje konstantno)
+        auto lerp = [](float a, float b, float t) { return a + t * (b - a); };
+
+        const float a000 = at(i0, j0, k0), a100 = at(i1, j0, k0);
+        const float a010 = at(i0, j1, k0), a110 = at(i1, j1, k0);
+        const float a001 = at(i0, j0, k1), a101 = at(i1, j0, k1);
+        const float a011 = at(i0, j1, k1), a111 = at(i1, j1, k1);
+
+        if (lo && hi) {
+            *lo = std::min(std::min(std::min(a000, a100), std::min(a010, a110)),
+                std::min(std::min(a001, a101), std::min(a011, a111)));
+            *hi = std::max(std::max(std::max(a000, a100), std::max(a010, a110)),
+                std::max(std::max(a001, a101), std::max(a011, a111)));
+        }
+
+        const float c00 = lerp(a000, a100, tx);
+        const float c10 = lerp(a010, a110, tx);
+        const float c01 = lerp(a001, a101, tx);
+        const float c11 = lerp(a011, a111, tx);
+        return lerp(lerp(c00, c10, ty), lerp(c01, c11, ty), tz);
     }
+}  // namespace
 
-    // 1) tacka ostaje unutar kutije (zid ne propusta dim ni temperaturu)
-    x.x = std::min(std::max(x.x, 0.0f), 1.0f);
-    x.y = std::min(std::max(x.y, 0.0f), 1.0f);
-    x.z = std::min(std::max(x.z, 0.0f), 1.0f);
-
-    // 2) koordinate u mrezi uzoraka, ogranicene na [0, dim-1] da 8 susjeda uvijek postoji
-    const float gx = std::min(std::max(x.x / h - ox, 0.0f), static_cast<float>(nx - 1));
-    const float gy = std::min(std::max(x.y / h - oy, 0.0f), static_cast<float>(ny - 1));
-    const float gz = std::min(std::max(x.z / h - oz, 0.0f), static_cast<float>(nz - 1));
-
-    const int i0 = std::min(static_cast<int>(gx), std::max(nx - 2, 0));
-    const int j0 = std::min(static_cast<int>(gy), std::max(ny - 2, 0));
-    const int k0 = std::min(static_cast<int>(gz), std::max(nz - 2, 0));
-    const int i1 = std::min(i0 + 1, nx - 1);
-    const int j1 = std::min(j0 + 1, ny - 1);
-    const int k1 = std::min(k0 + 1, nz - 1);
-    const float tx = gx - static_cast<float>(i0);
-    const float ty = gy - static_cast<float>(j0);
-    const float tz = gz - static_cast<float>(k0);
-
-    // raspored u memoriji: i najbrze, pa j, pa k (isto kao idxC/idxU/idxV/idxW)
-    auto at = [&](int i, int j, int k) {
-        return f[static_cast<std::size_t>(i) + static_cast<std::size_t>(nx) *
-            (static_cast<std::size_t>(j) + static_cast<std::size_t>(ny) * k)];
-        };
-    // a + t (b - a): za a == b daje tacno a (konstantno polje ostaje konstantno)
-    auto lerp = [](float a, float b, float t) { return a + t * (b - a); };
-
-    const float c00 = lerp(at(i0, j0, k0), at(i1, j0, k0), tx);
-    const float c10 = lerp(at(i0, j1, k0), at(i1, j1, k0), tx);
-    const float c01 = lerp(at(i0, j0, k1), at(i1, j0, k1), tx);
-    const float c11 = lerp(at(i0, j1, k1), at(i1, j1, k1), tx);
-    return lerp(lerp(c00, c10, ty), lerp(c01, c11, ty), tz);
+float FluidSolver::interpolate(const std::vector<float>& f, Stagger where, Vec3 x) const {
+    return sampleField(f, grid_.n(), grid_.h(), where, x);
 }
 
 Vec3 FluidSolver::velocityAt(Vec3 x) const {
@@ -345,57 +361,130 @@ Vec3 FluidSolver::velocityAt(Vec3 x) const {
             interpolate(grid_.w, Stagger::W, x) };
 }
 
-void FluidSolver::advect() {
+// x - signedDt * u(x); RK2 (midpoint): xm = x - 0.5 signedDt u(x), xb = x - signedDt u(xm).
+// Brzina se uvijek cita iz polja s pocetka koraka (grid_ se mijenja tek pri zamjeni).
+Vec3 FluidSolver::trace(Vec3 x, float signedDt) const {
+    const Vec3 v1 = velocityAt(x);
+    if (!cfg_.rk2Backtrace)
+        return Vec3{ x.x - signedDt * v1.x, x.y - signedDt * v1.y, x.z - signedDt * v1.z };
+
+    const Vec3 xm{ x.x - 0.5f * signedDt * v1.x, x.y - 0.5f * signedDt * v1.y, x.z - 0.5f * signedDt * v1.z };
+    const Vec3 v2 = velocityAt(xm);
+    return Vec3{ x.x - signedDt * v2.x, x.y - signedDt * v2.y, x.z - signedDt * v2.z };
+}
+
+// Advekcija jednog polja src -> dst.
+//  SemiLagrange: dst(x) = src(xb)                                         (formula (3))
+//  MacCormack:   hat(x) = src(xb);  back(x) = hat(xf);
+//                dst(x) = hat(x) + 0.5 (src(x) - back(x)),  ogranicen na [min, max] 8 susjeda u xb
+//  BFECC:        hat(x) = src(xb);  back(x) = hat(xf);
+//                err(x) = src(x) + 0.5 (src(x) - back(x));  dst(x) = err(xb), isto ogranicen
+// xb = trace(x, +dt) (nazad), xf = trace(x, -dt) (naprijed).
+// Tacke uz zid/prepreku (maskirane) su 0, kao i ranije.
+void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where) {
     const Grid3D& g = grid_;
     const int     n = g.n();
+    const float   h = g.h();
     const float   dt = cfg_.dt;
+    const AdvectionScheme scheme = cfg_.advection;
 
-    // xb = x - dt * u(x), brzina iz polja s pocetka koraka (grid_ se mijenja tek pri zamjeni)
-    auto back = [&](Vec3 x) {
-        const Vec3 vel = velocityAt(x);
-        return Vec3{ x.x - dt * vel.x, x.y - dt * vel.y, x.z - dt * vel.z };
+    int nx = n, ny = n, nz = n;
+    switch (where) {
+    case Stagger::U: nx = n + 1; break;
+    case Stagger::V: ny = n + 1; break;
+    case Stagger::W: nz = n + 1; break;
+    case Stagger::Cell: break;
+    }
+
+    auto pos = [&](int i, int j, int k) -> Vec3 {
+        switch (where) {
+        case Stagger::U: return g.uPos(i, j, k);
+        case Stagger::V: return g.vPos(i, j, k);
+        case Stagger::W: return g.wPos(i, j, k);
+        default:         return g.cellCenter(i, j, k);
+        }
+        };
+    auto masked = [&](int i, int j, int k) -> bool {
+        switch (where) {
+        case Stagger::U: return g.isSolid(i - 1, j, k) || g.isSolid(i, j, k);
+        case Stagger::V: return g.isSolid(i, j - 1, k) || g.isSolid(i, j, k);
+        case Stagger::W: return g.isSolid(i, j, k - 1) || g.isSolid(i, j, k);
+        default:         return g.isSolid(i, j, k);
+        }
+        };
+    auto index = [&](int i, int j, int k) {
+        return static_cast<std::size_t>(i) + static_cast<std::size_t>(nx) *
+            (static_cast<std::size_t>(j) + static_cast<std::size_t>(ny) * k);
+        };
+    auto sample = [&](const std::vector<float>& f, Vec3 x, float* lo = nullptr, float* hi = nullptr) {
+        return sampleField(f, n, h, where, x, lo, hi);
         };
 
-    // Stranice uz zid ili prepreku imaju brzinu 0 (granice), pa se ne racunaju.
-    for (int k = 0; k < n; ++k)
-        for (int j = 0; j < n; ++j)
-            for (int i = 0; i <= n; ++i) {
-                const std::size_t idx = g.idxU(i, j, k);
-                u2_[idx] = (g.isSolid(i - 1, j, k) || g.isSolid(i, j, k))
-                    ? 0.0f
-                    : interpolate(g.u, Stagger::U, back(g.uPos(i, j, k)));
+    // Prolaz 1: semi-Lagrange korak. Za SL ide direktno u dst, za ostale u hat_.
+    std::vector<float>& first = (scheme == AdvectionScheme::SemiLagrange) ? dst : hat_;
+    for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const std::size_t idx = index(i, j, k);
+                first[idx] = masked(i, j, k) ? 0.0f : sample(src, trace(pos(i, j, k), dt));
             }
-    for (int k = 0; k < n; ++k)
-        for (int j = 0; j <= n; ++j)
-            for (int i = 0; i < n; ++i) {
-                const std::size_t idx = g.idxV(i, j, k);
-                v2_[idx] = (g.isSolid(i, j - 1, k) || g.isSolid(i, j, k))
-                    ? 0.0f
-                    : interpolate(g.v, Stagger::V, back(g.vPos(i, j, k)));
-            }
-    for (int k = 0; k <= n; ++k)
-        for (int j = 0; j < n; ++j)
-            for (int i = 0; i < n; ++i) {
-                const std::size_t idx = g.idxW(i, j, k);
-                w2_[idx] = (g.isSolid(i, j, k - 1) || g.isSolid(i, j, k))
-                    ? 0.0f
-                    : interpolate(g.w, Stagger::W, back(g.wPos(i, j, k)));
-            }
+    if (scheme == AdvectionScheme::SemiLagrange) return;
 
-    // dim (i temperatura u S3) - u cvrstim celijama je 0
-    for (int k = 0; k < n; ++k)
-        for (int j = 0; j < n; ++j)
-            for (int i = 0; i < n; ++i) {
-                const std::size_t idx = g.idxC(i, j, k);
-                if (g.solid[idx]) {
-                    c2_[idx] = 0.0f;
-                    theta2_[idx] = 0.0f;
-                    continue;
+    if (scheme == AdvectionScheme::MacCormack) {
+        for (int k = 0; k < nz; ++k)
+            for (int j = 0; j < ny; ++j)
+                for (int i = 0; i < nx; ++i) {
+                    const std::size_t idx = index(i, j, k);
+                    if (masked(i, j, k)) { dst[idx] = 0.0f; continue; }
+                    const Vec3 p = pos(i, j, k);
+                    float lo, hi;
+                    (void)sample(src, trace(p, dt), &lo, &hi);
+                    const float back = sample(hat_, trace(p, -dt));
+                    const float val = hat_[idx] + 0.5f * (src[idx] - back);
+                    dst[idx] = std::min(std::max(val, lo), hi);
                 }
-                const Vec3 xb = back(g.cellCenter(i, j, k));
-                c2_[idx] = interpolate(g.c, Stagger::Cell, xb);
-                if (cfg_.useTemperature) theta2_[idx] = interpolate(g.theta, Stagger::Cell, xb);
+        return;
+    }
+
+    // BFECC
+    for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const std::size_t idx = index(i, j, k);
+                if (masked(i, j, k)) { err_[idx] = 0.0f; continue; }
+                const float back = sample(hat_, trace(pos(i, j, k), -dt));
+                err_[idx] = src[idx] + 0.5f * (src[idx] - back);
             }
+    for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+                const std::size_t idx = index(i, j, k);
+                if (masked(i, j, k)) { dst[idx] = 0.0f; continue; }
+                const Vec3 xb = trace(pos(i, j, k), dt);
+                float lo, hi;
+                (void)sample(src, xb, &lo, &hi);
+                const float val = sample(err_, xb);
+                dst[idx] = std::min(std::max(val, lo), hi);
+            }
+}
+
+void FluidSolver::advect() {
+    const Grid3D& g = grid_;
+
+    // pomocni baferi samo kad su potrebni (najveci raspored uzoraka)
+    if (cfg_.advection != AdvectionScheme::SemiLagrange) {
+        const std::size_t need = std::max(std::max(g.uCount(), g.vCount()), std::max(g.wCount(), g.cellCount()));
+        if (hat_.size() < need) hat_.assign(need, 0.0f);
+        if (cfg_.advection == AdvectionScheme::BFECC && err_.size() < need) err_.assign(need, 0.0f);
+    }
+
+    // Sve se cita iz polja s pocetka koraka (g.u, g.v, g.w, ...), a pise u u2_, v2_, ...
+    advectField(g.u, u2_, Stagger::U);
+    advectField(g.v, v2_, Stagger::V);
+    advectField(g.w, w2_, Stagger::W);
+    // dim (i temperatura u S3) - u cvrstim celijama je 0
+    advectField(g.c, c2_, Stagger::Cell);
+    if (cfg_.useTemperature) advectField(g.theta, theta2_, Stagger::Cell);
 
     // nova polja postaju trenutna (zamjena, bez kopiranja)
     grid_.u.swap(u2_);
@@ -413,6 +502,7 @@ void FluidSolver::advect() {
 // celije koje stranica razdvaja. Sile se dodaju samo na stranice izmedju dvije fluidne
 // celije (zidovi i prepreka ostaju 0, kao u projekciji). Uzgon koristi theta s pocetka
 // faze (prije hladjenja), jer tabela faza kaze "uzgon, a zatim hladjenje".
+// Na kraju, ako je cfg.vorticityEps > 0, dodaje se vorticity confinement.
 // ---------------------------------------------------------------------------
 void FluidSolver::applyForces() {
     Grid3D& g = grid_;
@@ -441,6 +531,98 @@ void FluidSolver::applyForces() {
         const float keep = 1.0f - cfg_.coolingK * dt;
         for (float& t : g.theta) t *= keep;
     }
+
+    if (cfg_.vorticityEps > 0.0f) applyVorticityConfinement();
+}
+
+
+// Vorticity confinement (Fedkiw, Stam, Jensen 2001)
+//   omega = rot u (u centrima celija), N = grad|omega| / |grad|omega||, f = eps * h * (N x omega)
+// Sila se racuna u centrima celija, pa se na stranicu izmedju dvije fluidne celije dodaje
+// dt * srednja vrijednost f te dvije celije (isto kao uzgon). Derivacije su centralne;
+// uz zid/prepreku se koristi jednostrana razlika.
+// ---------------------------------------------------------------------------
+void FluidSolver::applyVorticityConfinement() {
+    Grid3D& g = grid_;
+    const int   n = g.n();
+    const float h = g.h();
+    const float dt = cfg_.dt;
+    const float eps = cfg_.vorticityEps;
+    const std::size_t cells = g.cellCount();
+
+    for (std::vector<float>* b : { &cu_, &cv_, &cw_, &ox_, &oy_, &oz_, &om_ })
+        if (b->size() != cells) b->assign(cells, 0.0f);
+
+    // brzina u centrima celija
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const std::size_t c = g.idxC(i, j, k);
+                cu_[c] = 0.5f * (g.u[g.idxU(i, j, k)] + g.u[g.idxU(i + 1, j, k)]);
+                cv_[c] = 0.5f * (g.v[g.idxV(i, j, k)] + g.v[g.idxV(i, j + 1, k)]);
+                cw_[c] = 0.5f * (g.w[g.idxW(i, j, k)] + g.w[g.idxW(i, j, k + 1)]);
+            }
+
+    // derivacija polja f po osi ax u celiji (i,j,k); susjed koji nije fluid se preskace
+    auto diff = [&](const std::vector<float>& f, int i, int j, int k, int ax) -> float {
+        int ip = i, jp = j, kp = k, im = i, jm = j, km = k;
+        if (ax == 0) { ++ip; --im; }
+        else if (ax == 1) { ++jp; --jm; }
+        else { ++kp; --km; }
+        const bool okp = g.isFluid(ip, jp, kp);
+        const bool okm = g.isFluid(im, jm, km);
+        const std::size_t c = g.idxC(i, j, k);
+        const float fp = okp ? f[g.idxC(ip, jp, kp)] : f[c];
+        const float fm = okm ? f[g.idxC(im, jm, km)] : f[c];
+        const int cnt = (okp ? 1 : 0) + (okm ? 1 : 0);
+        return cnt > 0 ? (fp - fm) / (static_cast<float>(cnt) * h) : 0.0f;
+        };
+
+    // vorticitet i njegova velicina
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const std::size_t c = g.idxC(i, j, k);
+                if (g.solid[c]) { ox_[c] = oy_[c] = oz_[c] = om_[c] = 0.0f; continue; }
+                const float wx = diff(cw_, i, j, k, 1) - diff(cv_, i, j, k, 2);
+                const float wy = diff(cu_, i, j, k, 2) - diff(cw_, i, j, k, 0);
+                const float wz = diff(cv_, i, j, k, 0) - diff(cu_, i, j, k, 1);
+                ox_[c] = wx; oy_[c] = wy; oz_[c] = wz;
+                om_[c] = std::sqrt(wx * wx + wy * wy + wz * wz);
+            }
+
+    // sila f = eps h (N x omega); upisuje se preko cu_, cv_, cw_ (brzine vise ne trebaju)
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const std::size_t c = g.idxC(i, j, k);
+                if (g.solid[c]) { cu_[c] = cv_[c] = cw_[c] = 0.0f; continue; }
+                const float gx = diff(om_, i, j, k, 0);
+                const float gy = diff(om_, i, j, k, 1);
+                const float gz = diff(om_, i, j, k, 2);
+                const float len = std::sqrt(gx * gx + gy * gy + gz * gz) + 1e-20f;
+                const float Nx = gx / len, Ny = gy / len, Nz = gz / len;
+                cu_[c] = eps * h * (Ny * oz_[c] - Nz * oy_[c]);
+                cv_[c] = eps * h * (Nz * ox_[c] - Nx * oz_[c]);
+                cw_[c] = eps * h * (Nx * oy_[c] - Ny * ox_[c]);
+            }
+
+    // na stranice izmedju dvije fluidne celije
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 1; i < n; ++i)
+                if (g.isFluid(i - 1, j, k) && g.isFluid(i, j, k))
+                    g.u[g.idxU(i, j, k)] += dt * 0.5f * (cu_[g.idxC(i - 1, j, k)] + cu_[g.idxC(i, j, k)]);
+    for (int k = 0; k < n; ++k)
+        for (int j = 1; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+                if (g.isFluid(i, j - 1, k) && g.isFluid(i, j, k))
+                    g.v[g.idxV(i, j, k)] += dt * 0.5f * (cv_[g.idxC(i, j - 1, k)] + cv_[g.idxC(i, j, k)]);
+    for (int k = 1; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+                if (g.isFluid(i, j, k - 1) && g.isFluid(i, j, k))
+                    g.w[g.idxW(i, j, k)] += dt * 0.5f * (cw_[g.idxC(i, j, k - 1)] + cw_[g.idxC(i, j, k)]);
 }
 
 

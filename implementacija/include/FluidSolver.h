@@ -59,12 +59,17 @@ public:
 
     // --- faze ---------------
     void applySource();   // faza 0: c = 1 (theta = 1) u celijama izvora
-    void advect();        // faza 1: semi-Lagrange (3) + trilinearna interpolacija za u, v, w, c (i theta)
-    void applyForces();   // faza 2: uzgon (4) na w; u S3 i hladjenje theta
+    void advect();        // faza 1: semi-Lagrange / MacCormack / BFECC (cfg.advection), backtrace Euler ili RK2
+    void applyForces();   // faza 2: uzgon (4) na w; u S3 i hladjenje theta; opciono vorticity confinement
     void applyBoundaries();  // faza 3: brzina kroz zidove i prepreku = 0
     void computeDivergence();  // faza 4: d = div(u)
     void solvePressure();      // faza 5: K Jacobi iteracija + oduzimanje srednje vrijednosti
     void projectVelocity();    // faza 6: u -= dt/rho * grad p, zatim ponovo granice
+
+    // Vorticity confinement (Fedkiw et al. 2001): f = eps * h * (N x omega), N = grad|omega| / |grad|omega||.
+    // Dodaje dt * f na stranice izmedju dvije fluidne celije. Poziva se na kraju applyForces()
+    // ako je cfg.vorticityEps > 0; javno da se moze testirati zasebno.
+    void applyVorticityConfinement();
 
     // Pritisak do zadate tacnosti (relativni rezidual); vraca broj iteracija.
     int  solvePressureToTolerance(float tol, int maxIters);
@@ -78,6 +83,10 @@ public:
     float interpolate(const std::vector<float>& f, Stagger where, Vec3 x) const;
     // Brzina fluida u proizvoljnoj tacki x (u, v, w interpolirani iz trenutnih polja).
     Vec3  velocityAt(Vec3 x) const;
+
+    // Pomak tacke duz strujanja: x - signedDt * u(x). signedDt = +dt je backtrace, -dt je forward trace.
+    // Ako je cfg.rk2Backtrace, koristi se RK2 (midpoint), inace Eulerov korak.
+    Vec3  trace(Vec3 x, float signedDt) const;
 
     // Faza 7: izmjeri stanje simulacije. Poziva computeDivergence(), pa nakon poziva
     // maxAbsDivergence() odgovara trenutnom polju brzina.
@@ -114,6 +123,9 @@ private:
     void buildObstacleMask();
     void buildSourceCells();
 
+    // Advekcija jednog polja (src -> dst) prema cfg_.advection; maskirane tacke (cvrsto) postaju 0.
+    void advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where);
+
     // izvrsi f() i dodaj izmjereno vrijeme fazi p
     template <class F>
     void timed(Phase p, F&& f) {
@@ -129,6 +141,10 @@ private:
     std::vector<float>  pNew_; // drugi bafer za Jacobija (p <-> pNew_ se zamjenjuju)
     // drugi baferi za advekciju (stara polja -> nova polja, pa se zamijene bez kopiranja)
     std::vector<float>  u2_, v2_, w2_, c2_, theta2_;
+    // pomocni baferi za MacCormack / BFECC (prave se tek kad zatreba)
+    std::vector<float>  hat_, err_;
+    // pomocni baferi za vorticity confinement (prave se tek kad zatreba)
+    std::vector<float>  cu_, cv_, cw_, ox_, oy_, oz_, om_;
     std::vector<std::size_t> sourceCells_;  // indeksi celija izvora
     int steps_ = 0;
     Diagnostics lastDiag_;
