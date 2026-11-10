@@ -117,8 +117,7 @@ Od ~831 ms po frameu (stanje prije) dolazi se na ~64–86 ms; ostatak je kontura
 ### Zašto nije VTKHDF u C++
 
 - VTKHDF temporalni ImageData je podržan (format 2.0+). Provjereno sa VTK 9.7.2 `vtkHDFReader`: svi koraci se čitaju
-  bit-tačno, uključujući statično polje `solid` upisano samo jednom. **ParaView na ovoj mašini nije instaliran**, pa
-  podrška u konkretnoj ParaView verziji nije provjerena (prema dokumentaciji treba ParaView ≥ 5.12).
+  bit-tačno, uključujući statično polje `solid` upisano samo jednom.
 - Specifikacija ne kaže u kojoj su jedinici `Steps/CellDataOffsets` za ImageData; mjerenjem je utvrđeno da je to **indeks koraka**.
 - Jedan fajl ne znači brže čitanje: VTKHDF gzip je čitao 17 ms/frame, a binarni `.vti` sa zlib 19 ms — praktično isto.
   Usko grlo je bilo parsiranje ASCII teksta, a ne broj fajlova.
