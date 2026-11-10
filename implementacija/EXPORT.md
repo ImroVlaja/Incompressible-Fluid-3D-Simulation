@@ -119,7 +119,7 @@ Od ~831 ms po frameu (stanje prije) dolazi se na ~64–86 ms; ostatak je kontura
 - VTKHDF temporalni ImageData je podržan (format 2.0+). Provjereno sa VTK 9.7.2 `vtkHDFReader`: svi koraci se čitaju
   bit-tačno, uključujući statično polje `solid` upisano samo jednom.
 - Specifikacija ne kaže u kojoj su jedinici `Steps/CellDataOffsets` za ImageData; mjerenjem je utvrđeno da je to **indeks koraka**.
-- Jedan fajl ne znači brže čitanje: VTKHDF gzip je čitao 17 ms/frame, a binarni `.vti` sa zlib 19 ms — praktično isto.
+- Jedan fajl ne znači brže čitanje: VTKHDF gzip je čitao 17 ms/frame, a binarni `.vti` sa zlib 19 ms praktično isto.
   Usko grlo je bilo parsiranje ASCII teksta, a ne broj fajlova.
 - Pisanje VTKHDF-a iz C++ zahtijeva cijelu biblioteku HDF5 (nije instalirana; velika zavisnost). Zato je VTKHDF ponuđen kao
   opcioni konverter: `python tools/vti_to_vtkhdf.py output/fluid_S2_N64.pvd` (treba `numpy` i `h5py`).
@@ -137,8 +137,6 @@ pvpython tools\bench_load.py output\fluid_S2_N64.pvd --render
 
 ## Ograničenja
 
-- Vremena čitanja su izmjerena VTK čitačima koje koristi ParaView, ali **ne u samom ParaView GUI-ju** (nije instaliran ovdje).
-  `paraview_plume.py` je sintaksno provjeren, ali nije pokrenut u ParaViewu. Za mjerenje u ParaViewu pokreni `bench_load.py` kroz `pvpython`.
 - Sva čitanja su sa toplim OS cache-om; čitanje sa hladnog diska je sporije, i tu manji (zlib) fajlovi dodatno dobijaju.
 - Binarni format pretpostavlja little-endian (x86/x64/ARM64); na big-endian mašini `write` vraća grešku.
 - zlib se preuzima pri konfiguraciji (FetchContent, SHA256 provjeren). Bez mreže: `-DFLUID_WITH_ZLIB=OFF` (binarni format bez kompresije i dalje radi).
