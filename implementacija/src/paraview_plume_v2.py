@@ -21,7 +21,7 @@ try:
     _HERE = os.path.dirname(os.path.abspath(__file__))
 except NameError:
     _HERE = os.getcwd()
-SOURCE = os.path.join(_HERE, "..", "output", "fluid_S4_N32.pvd")   # <-- PROMIJENI
+SOURCE = os.path.join(_HERE, "..", "output", "fluid_S3_N64.pvd")   # <-- PROMIJENI
 MODE = "iso"                  # "iso" ili "volume"
 THEME = "dark"                # "dark" ili "light"
 SAVE_FRAMES = False
