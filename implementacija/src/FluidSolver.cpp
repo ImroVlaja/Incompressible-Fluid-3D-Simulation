@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "HashNoise.h"
+
 FluidSolver::FluidSolver(const SimConfig& cfg) : cfg_(cfg), grid_(cfg.n) {
     div_.assign(grid_.cellCount(), 0.0f);
     pNew_.assign(grid_.cellCount(), 0.0f);
@@ -69,10 +71,38 @@ void FluidSolver::buildObstacleMask() {
 // Izvor se ne mijenja kroz vrijeme, pa se njegove celije odrede jednom umjesto u svakom koraku.
 void FluidSolver::buildSourceCells() {
     sourceCells_.clear();
+    gaussianCells_.clear();
+    gaussianFacesW_.clear();
     if (!cfg_.hasSource) return;
 
     const int    n = grid_.n();
     const double h = 1.0 / n;
+    if (cfg_.gaussian.enabled) {
+        const auto& gs = cfg_.gaussian;
+        // Ispod 1e-3 doprinos je nevidljiv, a odsijecanje cuva listu kratkom (oko 3 sigma).
+        constexpr double kMinWeight = 1e-3;
+        auto weight = [&](double x, double y, double z) {
+            const double dx = x - gs.cx, dy = y - gs.cy, dz = z - gs.cz;
+            return std::exp(-(dx * dx + dy * dy + dz * dz) / (static_cast<double>(gs.sigma) * gs.sigma));
+        };
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const double g = weight((i + 0.5) * h, (j + 0.5) * h, (k + 0.5) * h);
+                    if (g >= kMinWeight && grid_.isFluid(i, j, k)) {
+                        gaussianCells_.push_back({grid_.idxC(i, j, k), i, j, k, static_cast<float>(g)});
+                        sourceCells_.push_back(grid_.idxC(i, j, k));
+                    }
+                }
+        for (int k = 1; k < n; ++k)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const double g = weight((i + 0.5) * h, (j + 0.5) * h, k * h);
+                    if (g >= kMinWeight && grid_.isFluid(i, j, k - 1) && grid_.isFluid(i, j, k))
+                        gaussianFacesW_.push_back({grid_.idxW(i, j, k), i, j, k, static_cast<float>(g)});
+                }
+        return;
+    }
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i)
@@ -82,9 +112,47 @@ void FluidSolver::buildSourceCells() {
 }
 
 void FluidSolver::applySource() {
+    if (cfg_.gaussian.enabled) {
+        applyGaussianSource();
+        return;
+    }
     for (std::size_t idx : sourceCells_) {
         grid_.c[idx] = 1.0f;
         if (cfg_.useTemperature) grid_.theta[idx] = 1.0f;
+    }
+}
+
+// Sum ima razlicit seed za c, theta i brzinu, da ta tri polja ne dobiju istu sliku suma.
+// Faktor pulsiranja zavisi samo od vremena, pa ga GPU verzija moze dobiti kao uniform
+// izracunat na CPU-u (isti sin() za sve implementacije).
+void FluidSolver::applyGaussianSource() {
+    const auto& gs = cfg_.gaussian;
+    // Granica u cijelim koracima: 40 * 0.005f u float-u pada tacno na granicu 0.2 s, pa bi
+    // poredjenje vremena moglo dati jedan korak vise ili manje zavisno od zaokruzivanja.
+    if (steps_ >= std::round(static_cast<double>(gs.activeUntil) / cfg_.dt)) return;
+    const float time = static_cast<float>(steps_) * cfg_.dt;
+
+    constexpr double kTwoPi = 6.283185307179586;
+    const float pulse = 1.0f + gs.pulseAmplitude *
+        static_cast<float>(std::sin(kTwoPi * static_cast<double>(gs.pulseFrequency) * static_cast<double>(time)));
+    const float smokeStep = gs.smokeRate * cfg_.dt * pulse;
+    const float thetaStep = gs.thetaRate * cfg_.dt * pulse;
+    Grid3D& g = grid_;
+
+    for (const WeightedSample& s : gaussianCells_) {
+        const float noiseC = 1.0f + gs.noiseAmplitude * hashSigned(s.i, s.j, s.k, steps_, gs.seed);
+        g.c[s.idx] = std::min(1.0f, g.c[s.idx] + s.weight * smokeStep * noiseC);
+        if (cfg_.useTemperature) {
+            const float noiseT = 1.0f + gs.noiseAmplitude * hashSigned(s.i, s.j, s.k, steps_, gs.seed + 1u);
+            g.theta[s.idx] = std::min(1.0f, g.theta[s.idx] + s.weight * thetaStep * noiseT);
+        }
+    }
+    if (gs.inflowSpeed == 0.0f) return;
+    // w se priblizava ciljnoj brzini srazmjerno tezini: u centru izvora skoro je postigne,
+    // na rubu je gotovo ne mijenja, pa na rubu izvora nema skoka brzine.
+    for (const WeightedSample& s : gaussianFacesW_) {
+        const float target = gs.inflowSpeed * (1.0f + gs.noiseAmplitude * hashSigned(s.i, s.j, s.k, steps_, gs.seed + 2u));
+        g.w[s.idx] += s.weight * (target - g.w[s.idx]);
     }
 }
 
@@ -357,12 +425,12 @@ Vec3 FluidSolver::trace(Vec3 x, float signedDt) const {
 // Kod MacCormack i BFECC rezultat se ogranicava na [min, max] 8 uzoraka src oko xb, jer
 // korekcija greske inace pravi nove ekstreme i nestabilnost (Selle i dr. 2008).
 // Uzorci na cvrstim celijama i stranicama uz njih su 0.
-void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where) {
+void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where,
+                              AdvectionScheme scheme) {
     const Grid3D& g = grid_;
     const int     n = g.n();
     const float   h = g.h();
     const float   dt = cfg_.dt;
-    const AdvectionScheme scheme = cfg_.advection;
 
     int nx = n, ny = n, nz = n;
     switch (where) {
@@ -442,20 +510,36 @@ void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>&
             }
 }
 
+// Suma u double (spec. 5.2), da redoslijed sabiranja u paralelnim verzijama ne mijenja faktor.
+void FluidSolver::restoreTotal(const std::vector<float>& before, std::vector<float>& after) {
+    double sumBefore = 0.0, sumAfter = 0.0;
+    for (float x : before) sumBefore += x;
+    for (float x : after) sumAfter += x;
+    if (sumAfter <= 0.0) return;
+    const float scale = static_cast<float>(sumBefore / sumAfter);
+    for (float& x : after) x = std::min(1.0f, x * scale);
+}
+
 void FluidSolver::advect() {
     const Grid3D& g = grid_;
 
-    if (cfg_.advection != AdvectionScheme::SemiLagrange) {
+    const AdvectionScheme vel = cfg_.velocityAdvection, scal = cfg_.scalarAdvection;
+    if (vel != AdvectionScheme::SemiLagrange || scal != AdvectionScheme::SemiLagrange) {
         const std::size_t need = std::max(std::max(g.uCount(), g.vCount()), std::max(g.wCount(), g.cellCount()));
         if (hat_.size() < need) hat_.assign(need, 0.0f);
-        if (cfg_.advection == AdvectionScheme::BFECC && err_.size() < need) err_.assign(need, 0.0f);
+        if ((vel == AdvectionScheme::BFECC || scal == AdvectionScheme::BFECC) && err_.size() < need)
+            err_.assign(need, 0.0f);
     }
 
-    advectField(g.u, u2_, Stagger::U);
-    advectField(g.v, v2_, Stagger::V);
-    advectField(g.w, w2_, Stagger::W);
-    advectField(g.c, c2_, Stagger::Cell);
-    if (cfg_.useTemperature) advectField(g.theta, theta2_, Stagger::Cell);
+    advectField(g.u, u2_, Stagger::U, vel);
+    advectField(g.v, v2_, Stagger::V, vel);
+    advectField(g.w, w2_, Stagger::W, vel);
+    advectField(g.c, c2_, Stagger::Cell, scal);
+    if (cfg_.useTemperature) advectField(g.theta, theta2_, Stagger::Cell, scal);
+    if (cfg_.conserveScalarMass) {
+        restoreTotal(g.c, c2_);
+        if (cfg_.useTemperature) restoreTotal(g.theta, theta2_);
+    }
 
     grid_.u.swap(u2_);
     grid_.v.swap(v2_);

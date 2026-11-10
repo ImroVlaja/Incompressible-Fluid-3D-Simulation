@@ -137,7 +137,7 @@ namespace {
 
 bool ExportFields::parse(const std::string& list, ExportFields& out) {
     ExportFields f;
-    f.c = f.velocity = f.solid = false;
+    f.c = f.velocity = f.solid = f.theta = false;
     std::size_t start = 0;
     while (start <= list.size()) {
         std::size_t end = list.find(',', start);
@@ -146,6 +146,7 @@ bool ExportFields::parse(const std::string& list, ExportFields& out) {
         if (item == "c") f.c = true;
         else if (item == "velocity" || item == "v") f.velocity = true;
         else if (item == "solid") f.solid = true;
+        else if (item == "theta") f.theta = true;
         else if (item == "all") f.c = f.velocity = f.solid = true;
         else return false;
         start = end + 1;
@@ -165,6 +166,7 @@ std::string ExportFields::str() const {
     add(c, "c");
     add(velocity, "velocity");
     add(solid, "solid");
+    add(theta, "theta");
     return s;
 }
 
@@ -222,6 +224,7 @@ bool VTKExporter::writeAscii(const Grid3D& grid, const std::string& path, const 
             writeFloatArray(out, "velocity", 3, velocity_);
         }
         if (f.solid) writeByteArray(out, "solid", grid.solid);
+        if (f.theta) writeFloatArray(out, "theta", 1, grid.theta);
         out.text(kImageFooter);
         out.text("</VTKFile>\n");
         out.flush();
@@ -245,7 +248,7 @@ bool VTKExporter::writeBinary(const Grid3D& grid, const std::string& path, const
 
     // Pokazivaci na postojece podatke; kopija samo kad se NaN/Inf moraju zamijeniti nulom.
     struct Array { const char* name; const char* type; int comps; const void* data; std::size_t bytes; };
-    Array arrays[3];
+    Array arrays[4];
     int   count = 0;
     if (f.c) {
         const std::vector<float>* src = &grid.c;
@@ -263,11 +266,20 @@ bool VTKExporter::writeBinary(const Grid3D& grid, const std::string& path, const
     }
     if (f.solid)
         arrays[count++] = {"solid", "UInt8", 1, grid.solid.data(), grid.solid.size()};
+    if (f.theta) {
+        const std::vector<float>* src = &grid.theta;
+        if (!allFinite(grid.theta)) {
+            cleanTheta_ = grid.theta;
+            sanitize(cleanTheta_);
+            src = &cleanTheta_;
+        }
+        arrays[count++] = {"theta", "Float32", 1, src->data(), src->size() * sizeof(float)};
+    }
 
     // Format vtkZLibDataCompressor: zaglavlje [broj blokova, velicina bloka, velicina zadnjeg bloka,
     // kompresovane velicine blokova], pa kompresovani blokovi.
     const bool zlib = opt.encoding == VtkEncoding::Zlib;
-    if (packed_.size() < 3) packed_.resize(3);
+    if (packed_.size() < 4) packed_.resize(4);
 #if FLUID_HAVE_ZLIB
     if (zlib) {
         const int level = opt.zlibLevel < 1 ? 1 : (opt.zlibLevel > 9 ? 9 : opt.zlibLevel);

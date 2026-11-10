@@ -2,7 +2,8 @@
 
 #include <string>
 
-enum class ScenarioId { S0, S1, S2, S3, S4 };
+// S5 (kap tinte) je samo za vizualizaciju i nije dio specifikacije.
+enum class ScenarioId { S0, S1, S2, S3, S4, S5 };
 
 struct Sphere {
     double cx = 0.0, cy = 0.0, cz = 0.0;  // [m]
@@ -23,6 +24,8 @@ struct SimConfig {
     int   n = 32;          // N: broj celija po osi, h = 1/N
     float dt = 0.005f;     // [s], fiksan u svim scenarijima (spec. 2.9)
     int   steps = 200;
+    int   exportEvery = 10;    // podrazumijevani --export-every
+    bool  vizOnly = false;     // scenarij postoji samo za vizualizaciju (S5)
     float rho = 1.2f;      // [kg/m^3]
 
     int   jacobiIters = 80;              // K
@@ -46,15 +49,47 @@ struct SimConfig {
     bool   hasObstacle = false;
     Sphere obstacle;
 
-    // Izvan specifikacije (sve iskljuceno u S0-S4): ostrija advekcija i vorticity confinement.
-    AdvectionScheme advection = AdvectionScheme::SemiLagrange;
+    // Izvan specifikacije (sve iskljuceno u S0-S4, ukljucuje se sa --viz).
+    AdvectionScheme velocityAdvection = AdvectionScheme::SemiLagrange;
+    AdvectionScheme scalarAdvection = AdvectionScheme::SemiLagrange;   // c i theta
     bool            rk2Backtrace = false;
     float           vorticityEps = 0.0f;  // 0 = iskljuceno
+    // Ni semi-Lagrange ni MacCormack ne cuvaju kolicinu dima (izmjereno u S5 na 32^3 za 200 koraka:
+    // SL gubi oko 24 %, MacCormack dodaje 30-60 %), pa se c i theta poslije advekcije skaliraju
+    // na kolicinu prije advekcije.
+    bool            conserveScalarMass = false;
+
+    // Gaussov izvor umjesto kugle sa c = 1: c += g * rate * dt * (1 + sum), g = exp(-(r/sigma)^2).
+    // Tvrda kugla sa c = 1 u svakom koraku daje glatku cijev konstantne debljine; meki rub,
+    // sum i pulsiranje daju neravnine iz kojih rastu vrtlozi.
+    struct GaussianSource {
+        bool   enabled = false;
+        double cx = 0.5, cy = 0.5, cz = 0.15;   // [m]
+        float  sigma = 0.04f;                    // [m]
+        float  smokeRate = 0.0f;                 // [1/s]
+        float  thetaRate = 0.0f;                 // [1/s], samo uz useTemperature
+        float  inflowSpeed = 0.0f;               // [m/s], ciljna w u izvoru (negativno = prema dolje)
+        float  noiseAmplitude = 0.0f;            // relativno, npr. 0.2 = +-20 %
+        float  pulseAmplitude = 0.0f;            // relativno
+        float  pulseFrequency = 0.0f;            // [Hz]
+        float  activeUntil = 1e30f;              // [s]; poslije toga izvor ne radi (kap tinte)
+        unsigned seed = 1;
+    } gaussian;
 };
 
 SimConfig makeScenario(ScenarioId id, int n);
 
-// Prihvata "S0".."S4", "s1" ili "1"; baca std::invalid_argument.
+// Izmjene samo za vizualizaciju (--viz); scenariji iz specifikacije ostaju netaknuti.
+void applyVizSettings(SimConfig& cfg);
+
+// Promjena jednog parametra po imenu (--set kljuc=vrijednost uz --viz), za podesavanje izgleda
+// bez ponovnog prevodjenja. Kljucevi: vorticityEps, coolingK, buoyancyB, alpha, beta,
+// velocityAdvection/scalarAdvection (sl|maccormack|bfecc), gaussian (0/1), sigma, smokeRate,
+// thetaRate, inflowSpeed, noise, pulseAmplitude, pulseFrequency, activeUntil, cx, cy, cz,
+// conserveMass (0/1).
+bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& value, std::string& error);
+
+// Prihvata "S0".."S5", "s1" ili "1"; baca std::invalid_argument.
 ScenarioId parseScenario(const std::string& s);
 
 const char* scenarioName(ScenarioId id);

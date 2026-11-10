@@ -22,6 +22,13 @@ struct PhaseTimes {
         for (double s : seconds) t += s;
         return t;
     }
+    // Faze 0-6. Dijagnostika se izvrsava samo svakih nekoliko koraka i nije dio algoritma,
+    // pa ne ulazi u vrijeme koraka koje se poredi medju implementacijama.
+    double stepTotal() const {
+        double t = 0.0;
+        for (std::size_t i = 0; i < static_cast<std::size_t>(Phase::Diagnostics); ++i) t += seconds[i];
+        return t;
+    }
 };
 
 // Statistike se racunaju samo nad konacnim vrijednostima; NaN/Inf se broje u invalidCount,
@@ -110,7 +117,17 @@ private:
     void buildObstacleMask();
     void buildSourceCells();
 
-    void advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where);
+    void advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where, AdvectionScheme scheme);
+    void applyGaussianSource();
+    void restoreTotal(const std::vector<float>& before, std::vector<float>& after);
+
+    // Tezine Gaussovog izvora racunaju se jednom na CPU-u, pa ih buduce implementacije mogu
+    // prepisati u svoje bafere i dobiti isti izvor bez razlika u exp().
+    struct WeightedSample {
+        std::size_t idx;
+        int         i, j, k;
+        float       weight;
+    };
 
     template <class F>
     void timed(Phase p, F&& f) {
@@ -131,6 +148,7 @@ private:
     std::vector<float>  hat_, err_;
     std::vector<float>  cu_, cv_, cw_, ox_, oy_, oz_, om_;
     std::vector<std::size_t> sourceCells_;
+    std::vector<WeightedSample> gaussianCells_, gaussianFacesW_;
     int steps_ = 0;
     Diagnostics lastDiag_;
     int         diagCount_ = 0;

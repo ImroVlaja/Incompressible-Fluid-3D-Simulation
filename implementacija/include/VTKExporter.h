@@ -22,9 +22,11 @@ struct ExportFields {
     bool c = true;
     bool velocity = true;
     bool solid = true;
+    bool theta = false;   // samo na zahtjev: postoji samo u S3, a "all" zadrzava ranije znacenje
 
-    bool any() const { return c || velocity || solid; }
-    // "c,velocity,solid" (bilo koji podskup, bilo kojim redom; "all" = sva). false za nepoznato ime.
+    bool any() const { return c || velocity || solid || theta; }
+    // "c,velocity,solid,theta" (bilo koji podskup, bilo kojim redom; "all" = c,velocity,solid).
+    // false za nepoznato ime.
     static bool parse(const std::string& list, ExportFields& out);
     std::string str() const;
 };
@@ -63,6 +65,7 @@ private:
 
     std::vector<float>              velocity_;
     std::vector<float>              cleanC_;     // samo kad c ima NaN/Inf
+    std::vector<float>              cleanTheta_;
     std::vector<std::vector<std::uint8_t>> packed_;  // zlib zaglavlje + blokovi, po nizu
     std::uint64_t                   lastBytes_ = 0;
 };

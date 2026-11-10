@@ -5,11 +5,14 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
-#include <random>
+#include <set>
 #include <string>
 #include <vector>
 
+#include "BenchCsv.h"
+#include "FieldDump.h"
 #include "FluidSolver.h"
+#include "RunInfo.h"
 #include "SimConfig.h"
 #include "VTKExporter.h"
 
@@ -17,13 +20,40 @@ namespace {
 
     using Clock = std::chrono::steady_clock;
 
+    // Skripta bench/run_benchmarks.py razlikuje "implementacija ne postoji" (preskoci) od greske.
+    constexpr int kExitOk = 0;
+    constexpr int kExitError = 1;
+    constexpr int kExitInvalidValues = 2;
+    constexpr int kExitImplMissing = 3;
+
+    const std::vector<std::string> kKnownImpls = {"serial", "omp", "gpu"};
+    const std::vector<std::string> kBuiltImpls = {"serial"};
+
     struct Options {
-        bool            noise = false;
-        bool            tol = false;
+        std::string impl = "serial";
+        std::string scenario;
+        int         n = -1;
+        int         steps = -1;
+        int         jacobiIters = -1;
+        std::string threads, schedule, workGroup;
+        int         warmupSteps = 0;
+        int         repetition = 0;
+        std::string csvPath;
+        std::set<int> dumpSteps;
+        std::string dumpDir = "dumps";
+        std::string tag;
+        bool        viz = false;
+        std::vector<std::pair<std::string, std::string>> vizOverrides;
+        bool        tol = false;
+        bool        info = false;
+        bool        listImpl = false;
+
         // Bilo koja --export-* opcija ukljucuje izvoz (exportImplied), osim ako je izricito zadano --export off.
         int             exportSwitch = -1;  // -1 = nije zadano, 0 = off, 1 = on
         bool            exportImplied = false;
         int             every = 10;
+        bool            everyGiven = false;
+        bool            fieldsGiven = false;
         std::string     dir = "output";
         VtiWriteOptions vti;
         bool            ascii = false;
@@ -41,19 +71,72 @@ namespace {
         return true;
     }
 
+    bool contains(const std::vector<std::string>& list, const std::string& x) {
+        return std::find(list.begin(), list.end(), x) != list.end();
+    }
+
+    std::string joined(const std::vector<std::string>& list) {
+        std::string s;
+        for (const auto& x : list) s += (s.empty() ? "" : ", ") + x;
+        return s;
+    }
+
+    bool parseWorkGroup(const std::string& s) {
+        const std::size_t a = s.find('x');
+        const std::size_t b = a == std::string::npos ? a : s.find('x', a + 1);
+        if (b == std::string::npos) return false;
+        int x = 0, y = 0, z = 0;
+        return toInt(s.substr(0, a), x) && toInt(s.substr(a + 1, b - a - 1), y) && toInt(s.substr(b + 1), z) &&
+               x > 0 && y > 0 && z > 0;
+    }
+
+    bool parseStepList(const std::string& s, std::set<int>& out) {
+        std::size_t start = 0;
+        while (start <= s.size()) {
+            std::size_t end = s.find(',', start);
+            if (end == std::string::npos) end = s.size();
+            int step = 0;
+            if (!toInt(s.substr(start, end - start), step) || step < 0) return false;
+            out.insert(step);
+            start = end + 1;
+        }
+        return !out.empty();
+    }
+
     void printUsage() {
         std::fprintf(stderr,
-            "Upotreba: fluid_serial [S0..S4] [N] [broj_koraka] [opcije]\n"
-            "  --export on|off               izvoz za ParaView (podrazumijevano off)\n"
+            "Upotreba: fluid_serial [S0..S5] [N] [broj_koraka] [opcije]\n"
+            "Simulacija i mjerenje:\n"
+            "  --impl serial|omp|gpu         implementacija (ugradjeno: %s)\n"
+            "  --scenario S0..S5  --N N  --steps K   isto sto i pozicioni argumenti\n"
+            "  --K iteracije                 broj Jacobijevih iteracija (podrazumijevano 80)\n"
+            "  --threads T                   broj niti (samo omp)\n"
+            "  --schedule static|dynamic     raspored petlji (samo omp)\n"
+            "  --wg AxBxC                    radna grupa, npr. 8x8x4 (samo gpu)\n"
+            "  --warmup K                    K koraka zagrijavanja prije mjerenja (pa reset na pocetno stanje)\n"
+            "  --out fajl.csv                dodaj red sa mjerenjem na kraj CSV-a (nikad ne prepisuje)\n"
+            "  --rep R  --tag TEKST          broj ponavljanja i oznaka za CSV\n"
+            "  --dump 1,10,200               snimi sirova polja poslije tih koraka (E1)\n"
+            "  --dump-dir PUTANJA            folder za dump (podrazumijevano dumps)\n"
+            "  --tol                         pritisak do relativnog reziduala 1e-3 umjesto K iteracija\n"
+            "  --viz                         podesavanja samo za vizualizaciju (ne za mjerenja); 800 koraka ako --steps nije zadan\n"
+            "  --set kljuc=vrijednost        uz --viz: promijeni parametar izgleda (npr. vorticityEps=8, sigma=0.05)\n"
+            "  --info                        ispisi podatke o masini i buildu i izadji\n"
+            "  --list-impl                   ispisi ugradjene implementacije i izadji\n"
+            "Izvoz za ParaView:\n"
+            "  --export on|off               izvoz (podrazumijevano off)\n"
             "  --export-format vti|vti-ascii binarni (podrazumijevano) ili stari ASCII .vti\n"
             "  --export-compress zlib|none   kompresija binarnog .vti (podrazumijevano %s)\n"
             "  --export-level 1..9           nivo zlib kompresije (podrazumijevano 1)\n"
-            "  --export-every N              svaki N-ti korak (podrazumijevano 10)\n"
-            "  --export-fields c,velocity,solid  izbor polja (podrazumijevano sva)\n"
+            "  --export-every N              svaki N-ti korak (podrazumijevano 10; uz --viz 5, S5: 4)\n"
+            "  --export-fields c,velocity,solid,theta  izbor polja (podrazumijevano c,velocity,solid;\n"
+            "                                uz --viz samo c, theta u S3 i solid u S2)\n"
             "  --export-dir PUTANJA          folder (podrazumijevano output)\n"
-            "  noise | tol | vtk | every=K | dir=PUTANJA   (stare opcije)\n"
-            "Primjer:  fluid_serial S2 64 200 --export on --export-every 5 --export-fields c,solid\n",
-            VTKExporter::zlibAvailable() ? "zlib" : "none (zlib nije ugradjen)");
+            "  tol | vtk | every=K | dir=PUTANJA   (stari oblik opcija)\n"
+            "Primjeri:\n"
+            "  fluid_serial S2 64 200 --export on --export-every 5 --export-fields c,solid\n"
+            "  fluid_serial --impl serial --scenario S1 --N 64 --steps 200 --warmup 10 --out rezultati.csv\n",
+            joined(kBuiltImpls).c_str(), VTKExporter::zlibAvailable() ? "zlib" : "none (zlib nije ugradjen)");
     }
 
     // Vraca 0 = ok, 1 = greska, 2 = --help.
@@ -61,6 +144,10 @@ namespace {
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "-h" || a == "--help") return 2;
+            if (a == "--viz") { o.viz = true; continue; }
+            if (a == "--tol") { o.tol = true; continue; }
+            if (a == "--info") { o.info = true; continue; }
+            if (a == "--list-impl") { o.listImpl = true; continue; }
             if (startsWith(a, "--")) {
                 std::string key = a, val;
                 const std::size_t eq = a.find('=');
@@ -73,9 +160,51 @@ namespace {
                     std::fprintf(stderr, "Opcija %s trazi vrijednost\n", a.c_str());
                     return 1;
                 }
-                if (key != "--export") o.exportImplied = true;
+                if (startsWith(key, "--export-")) o.exportImplied = true;
 
-                if (key == "--export") {
+                if (key == "--impl") {
+                    if (!contains(kKnownImpls, val)) {
+                        std::fprintf(stderr, "--impl: %s (poznate: %s)\n", val.c_str(), joined(kKnownImpls).c_str());
+                        return 1;
+                    }
+                    o.impl = val;
+                } else if (key == "--scenario") {
+                    o.scenario = val;
+                } else if (key == "--N" || key == "--n") {
+                    if (!toInt(val, o.n) || o.n < 2) { std::fprintf(stderr, "--N: cijeli broj >= 2\n"); return 1; }
+                } else if (key == "--steps") {
+                    if (!toInt(val, o.steps) || o.steps < 0) { std::fprintf(stderr, "--steps: cijeli broj >= 0\n"); return 1; }
+                } else if (key == "--K") {
+                    if (!toInt(val, o.jacobiIters) || o.jacobiIters < 1) { std::fprintf(stderr, "--K: cijeli broj >= 1\n"); return 1; }
+                } else if (key == "--threads") {
+                    int t = 0;
+                    if (!toInt(val, t) || t < 1) { std::fprintf(stderr, "--threads: cijeli broj >= 1\n"); return 1; }
+                    o.threads = val;
+                } else if (key == "--schedule") {
+                    if (val != "static" && val != "dynamic") { std::fprintf(stderr, "--schedule: static ili dynamic\n"); return 1; }
+                    o.schedule = val;
+                } else if (key == "--wg") {
+                    if (!parseWorkGroup(val)) { std::fprintf(stderr, "--wg: oblik AxBxC, npr. 8x8x4\n"); return 1; }
+                    o.workGroup = val;
+                } else if (key == "--warmup") {
+                    if (!toInt(val, o.warmupSteps) || o.warmupSteps < 0) { std::fprintf(stderr, "--warmup: cijeli broj >= 0\n"); return 1; }
+                } else if (key == "--rep") {
+                    if (!toInt(val, o.repetition) || o.repetition < 0) { std::fprintf(stderr, "--rep: cijeli broj >= 0\n"); return 1; }
+                } else if (key == "--out") {
+                    if (val.empty()) { std::fprintf(stderr, "--out: prazna putanja\n"); return 1; }
+                    o.csvPath = val;
+                } else if (key == "--dump") {
+                    if (!parseStepList(val, o.dumpSteps)) { std::fprintf(stderr, "--dump: lista koraka, npr. 1,10,200\n"); return 1; }
+                } else if (key == "--dump-dir") {
+                    if (val.empty()) { std::fprintf(stderr, "--dump-dir: prazna putanja\n"); return 1; }
+                    o.dumpDir = val;
+                } else if (key == "--tag") {
+                    o.tag = val;
+                } else if (key == "--set") {
+                    const std::size_t sep = val.find('=');
+                    if (sep == std::string::npos || sep == 0) { std::fprintf(stderr, "--set: oblik kljuc=vrijednost\n"); return 1; }
+                    o.vizOverrides.emplace_back(val.substr(0, sep), val.substr(sep + 1));
+                } else if (key == "--export") {
                     if (val == "on" || val == "1") o.exportSwitch = 1;
                     else if (val == "off" || val == "0") o.exportSwitch = 0;
                     else { std::fprintf(stderr, "--export: ocekuje on ili off\n"); return 1; }
@@ -105,11 +234,13 @@ namespace {
                     }
                 } else if (key == "--export-every") {
                     if (!toInt(val, o.every) || o.every < 1) { std::fprintf(stderr, "--export-every: N >= 1\n"); return 1; }
+                    o.everyGiven = true;
                 } else if (key == "--export-fields") {
                     if (!ExportFields::parse(val, o.vti.fields)) {
-                        std::fprintf(stderr, "--export-fields: lista od c, velocity, solid (npr. c,solid)\n");
+                        std::fprintf(stderr, "--export-fields: lista od c, velocity, solid, theta (npr. c,solid)\n");
                         return 1;
                     }
+                    o.fieldsGiven = true;
                 } else if (key == "--export-dir") {
                     if (val.empty()) { std::fprintf(stderr, "--export-dir: prazna putanja\n"); return 1; }
                     o.dir = val;
@@ -119,11 +250,11 @@ namespace {
                 }
             }
             // stari oblik opcija, bez "--"
-            else if (a == "noise") o.noise = true;
             else if (a == "tol") o.tol = true;
             else if (a == "vtk") o.exportSwitch = o.exportSwitch == 0 ? 0 : 1;
             else if (startsWith(a, "every=")) {
                 if (!toInt(a.substr(6), o.every) || o.every < 1) return 1;
+                o.everyGiven = true;
             } else if (startsWith(a, "dir=")) {
                 o.dir = a.substr(4);
                 if (o.dir.empty()) return 1;
@@ -135,6 +266,38 @@ namespace {
         }
         o.vti.encoding = o.ascii ? VtkEncoding::Ascii : (o.compress ? VtkEncoding::Zlib : VtkEncoding::Raw);
         return 0;
+    }
+
+    // Parametri koji ne vrijede za izabranu implementaciju su greska, da u CSV ne udje
+    // npr. "serial, 8 niti" kao da je mjereno sa 8 niti.
+    bool checkImplParameters(Options& o) {
+        if (o.impl != "omp" && (!o.threads.empty() && o.threads != "1")) {
+            std::fprintf(stderr, "--threads vrijedi samo za --impl omp\n");
+            return false;
+        }
+        if (o.impl != "omp" && !o.schedule.empty()) {
+            std::fprintf(stderr, "--schedule vrijedi samo za --impl omp\n");
+            return false;
+        }
+        if (o.impl != "gpu" && !o.workGroup.empty()) {
+            std::fprintf(stderr, "--wg vrijedi samo za --impl gpu\n");
+            return false;
+        }
+        if (o.impl == "serial") o.threads = "1";
+        if (o.threads.empty()) o.threads = "-";
+        if (o.schedule.empty()) o.schedule = "-";
+        if (o.workGroup.empty()) o.workGroup = "-";
+        return true;
+    }
+
+    void printInfo() {
+        const MachineInfo m = detectMachine();
+        const BuildInfo   b = buildInfo();
+        std::printf("masina=%s\ncpu=%s\njezgra_fizicka=%d\njezgra_logicka=%d\nram_gb=%.1f\ngpu=%s\nos=%s\n",
+            m.hostname.c_str(), m.cpu.c_str(), m.physicalCores, m.logicalCores, m.ramGiB, m.gpu.c_str(), m.os.c_str());
+        std::printf("kompajler=%s\nflagovi=%s\nbuild_tip=%s\ngit_commit=%s\ngit_izmijenjeno=%d\nimplementacije=%s\n",
+            b.compiler.c_str(), b.flags.c_str(), b.buildType.c_str(), b.gitCommit.c_str(), b.gitDirty ? 1 : 0,
+            joined(kBuiltImpls).c_str());
     }
 
     const char* encodingName(VtkEncoding e) {
@@ -180,23 +343,67 @@ int main(int argc, char** argv) {
         Options                  opt;
         std::vector<std::string> pos;
         const int                parsed = parseArgs(argc, argv, pos, opt);
-        if (parsed == 2) { printUsage(); return 0; }
-
-        const ScenarioId id = pos.size() > 0 ? parseScenario(pos[0]) : ScenarioId::S1;
-        int n = 32, steps = 1;
-        if (parsed != 0 || (pos.size() > 1 && !toInt(pos[1], n)) || (pos.size() > 2 && !toInt(pos[2], steps)) || n < 2 ||
-            steps < 0) {
-            printUsage();
-            return 1;
+        if (parsed == 2) { printUsage(); return kExitOk; }
+        if (parsed != 0) { printUsage(); return kExitError; }
+        if (opt.listImpl) {
+            for (const auto& impl : kBuiltImpls) std::printf("%s\n", impl.c_str());
+            return kExitOk;
         }
+        if (opt.info) { printInfo(); return kExitOk; }
+
+        if (!contains(kBuiltImpls, opt.impl)) {
+            std::fprintf(stderr, "Implementacija '%s' jos nije ugradjena u ovaj program (ugradjeno: %s).\n",
+                opt.impl.c_str(), joined(kBuiltImpls).c_str());
+            return kExitImplMissing;
+        }
+        if (!checkImplParameters(opt)) return kExitError;
+
+        int n = 32, steps = 1;
+        if ((pos.size() > 1 && !toInt(pos[1], n)) || (pos.size() > 2 && !toInt(pos[2], steps))) {
+            printUsage();
+            return kExitError;
+        }
+        const ScenarioId id = parseScenario(!opt.scenario.empty() ? opt.scenario : (pos.empty() ? "S1" : pos[0]));
+        if (opt.n > 0) n = opt.n;
+        const bool stepsGiven = opt.steps >= 0 || pos.size() > 2;
+        if (opt.steps >= 0) steps = opt.steps;
+        if (n < 2 || steps < 0) { printUsage(); return kExitError; }
 
         SimConfig cfg = makeScenario(id, n);
+        if (cfg.vizOnly && !opt.viz) {
+            opt.viz = true;
+            std::printf("Scenarij %s postoji samo za vizualizaciju; radi kao uz --viz.\n", cfg.name.c_str());
+        }
+        if (!opt.vizOverrides.empty() && !opt.viz) {
+            std::fprintf(stderr, "--set mijenja scenarij, pa je dozvoljen samo uz --viz\n");
+            return kExitError;
+        }
         if (opt.tol) cfg.pressureToTolerance = true;
+        if (opt.jacobiIters > 0) cfg.jacobiIters = opt.jacobiIters;
+        if (opt.viz) {
+            applyVizSettings(cfg);
+            for (const auto& [key, value] : opt.vizOverrides) {
+                std::string err;
+                if (!setConfigValue(cfg, key, value, err)) { std::fprintf(stderr, "--set %s\n", err.c_str()); return kExitError; }
+            }
+            if (!stepsGiven) steps = cfg.steps;
+            // Za prikaz dima ParaView treba samo c (i theta u S3, prepreku u S2); brzina bi
+            // utrostrucila velicinu fajlova, a gusci frameovi daju glatku animaciju.
+            if (!opt.everyGiven) opt.every = cfg.exportEvery;
+            if (!opt.fieldsGiven) {
+                opt.vti.fields.c = true;
+                opt.vti.fields.velocity = false;
+                opt.vti.fields.solid = cfg.hasObstacle;
+                opt.vti.fields.theta = cfg.useTemperature;
+            }
+        }
+        for (int s : opt.dumpSteps)
+            if (s > steps) { std::fprintf(stderr, "--dump: korak %d je veci od broja koraka %d\n", s, steps); return kExitError; }
         FluidSolver solver(cfg);
 
-        std::printf("FluidSim3D - serijska implementacija\n");
-        std::printf("Scenarij %s | N = %d (h = %.5f m) | dt = %.4f s | rho = %.1f kg/m^3\n", cfg.name.c_str(), n,
-            solver.grid().h(), cfg.dt, cfg.rho);
+        std::printf("FluidSim3D - implementacija: %s%s\n", opt.impl.c_str(), opt.viz ? " (--viz)" : "");
+        std::printf("Scenarij %s | N = %d (h = %.5f m) | dt = %.4f s | rho = %.1f kg/m^3 | K = %d\n", cfg.name.c_str(), n,
+            solver.grid().h(), cfg.dt, cfg.rho, cfg.jacobiIters);
         std::printf("Celije izvora: %zu | cvrste celije: %zu od %zu\n", solver.sourceCellCount(),
             solver.grid().solidCount(), solver.grid().cellCount());
         if (opt.exportOn())
@@ -206,14 +413,12 @@ int main(int argc, char** argv) {
         else
             std::printf("Izvoz: iskljucen (--export on za ParaView)\n");
 
-        if (opt.noise) {
-            std::mt19937                          rng(42);
-            std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
-            Grid3D& g = solver.grid();
-            for (float& x : g.u) x = dist(rng);
-            for (float& x : g.v) x = dist(rng);
-            for (float& x : g.w) x = dist(rng);
-            solver.applyBoundaries();
+        // Zagrijavanje (kes, frekvencija procesora, prve alokacije) pa povratak na pocetno stanje,
+        // da mjereni dio uvijek krene iz istog stanja kao bez zagrijavanja.
+        if (opt.warmupSteps > 0) {
+            for (int s = 0; s < opt.warmupSteps; ++s) solver.step();
+            solver.reset();
+            std::printf("Zagrijavanje: %d koraka (nije u mjerenju)\n", opt.warmupSteps);
         }
 
         std::unique_ptr<VtiSeriesWriter> series;
@@ -221,7 +426,7 @@ int main(int argc, char** argv) {
             series = std::make_unique<VtiSeriesWriter>(opt.dir, cfg.name, n, opt.vti);
             if (!series->open()) {
                 std::fprintf(stderr, "Greska: ne mogu napraviti folder %s\n", opt.dir.c_str());
-                return 1;
+                return kExitError;
             }
         }
         auto writeFrame = [&]() -> bool {
@@ -233,12 +438,20 @@ int main(int argc, char** argv) {
             }
             return true;
         };
+        auto writeDumpIfRequested = [&]() -> bool {
+            const int s = solver.stepCount();
+            if (opt.dumpSteps.count(s) == 0) return true;
+            const std::string path = fieldDumpPath(opt.dumpDir, opt.impl, opt.threads, cfg.name, n, s);
+            if (writeFieldDump(path, solver.grid(), s)) return true;
+            std::fprintf(stderr, "Greska: ne mogu upisati %s\n", path.c_str());
+            return false;
+        };
 
         printDiagHeader();
         Diagnostics d0 = solver.computeDiagnostics();
         printDiagRow(d0);
-        if (opt.noise) std::printf("(slucajne brzine: max |div u| prije prvog koraka = %.3e)\n", d0.maxDivergence);
-        if (series && !writeFrame()) return 1;
+        if (series && !writeFrame()) return kExitError;
+        if (!writeDumpIfRequested()) return kExitError;
 
         int  printedCount = 0;
         int  lastPrintedStep = 0;
@@ -251,34 +464,41 @@ int main(int argc, char** argv) {
                 lastPrintedStep = solver.lastDiagnostics().step;
                 if (!solver.lastDiagnostics().ok()) invalid = true;   // NaN/Inf ili c van [0,1]: dalji koraci nemaju smisla
             }
-            if (series && solver.stepCount() % opt.every == 0 && !writeFrame()) return 1;
+            if (series && solver.stepCount() % opt.every == 0 && !writeFrame()) return kExitError;
+            if (!writeDumpIfRequested()) return kExitError;
         }
 
         // Zadnji korak ne mora biti visekratnik diagnosticsEvery, pa se stanje na kraju mjeri posebno.
         const Diagnostics fin = solver.computeDiagnostics();
         if (fin.step != lastPrintedStep) printDiagRow(fin);
         if (!fin.ok()) invalid = true;
-        if (series && series->lastStep() != solver.stepCount() && !writeFrame()) return 1;
+        if (series && series->lastStep() != solver.stepCount() && !writeFrame()) return kExitError;
         if (series && !series->finish()) {
             std::fprintf(stderr, "Greska: ne mogu upisati %s\n", series->pvdPath().c_str());
-            return 1;
+            return kExitError;
         }
 
+        const double peakCfl = std::max(solver.peakCfl(), fin.cfl);
         std::printf("\nKoraka: %d | max |div u| = %.3e | %s\n", solver.stepCount(), fin.maxDivergence,
             fin.ok() ? "sve vrijednosti su valjane"
             : "UPOZORENJE: nevazece vrijednosti (NaN/Inf) ili c van [0,1] - simulacija je zaustavljena");
         std::printf("Pritisak: %d iteracija u zadnjem koraku", solver.lastPressureIters());
         if (cfg.pressureToTolerance) std::printf(" | relativni rezidual = %.3e", solver.lastRelativeResidual());
-        std::printf("\nNajveci CFL: %.3f\n", std::max(solver.peakCfl(), fin.cfl));
+        std::printf("\nNajveci CFL: %.3f\n", peakCfl);
 
         const PhaseTimes& t = solver.phaseTimes();
         const int         done = solver.stepCount();
-        std::printf("\nVrijeme po fazama (ukupno %.4f s, %.3f ms po koraku):\n", t.total(),
-            done > 0 ? 1000.0 * t.total() / done : 0.0);
+        const double      stepSeconds = t.stepTotal();
+        std::printf("\nVrijeme po fazama (faze 0-6: %.4f s, %.3f ms po koraku; dijagnostika se ne ubraja):\n",
+            stepSeconds, done > 0 ? 1000.0 * stepSeconds / done : 0.0);
         for (std::size_t i = 0; i < kPhaseCount; ++i) {
-            const double frac = t.total() > 0.0 ? t.seconds[i] / t.total() : 0.0;
-            std::printf("  %d %-13s %9.4f s  %5.1f %%  %s\n", static_cast<int>(i), phaseName(static_cast<Phase>(i)),
-                t.seconds[i], 100.0 * frac, bar(frac, 20).c_str());
+            const bool   isDiag = i == static_cast<std::size_t>(Phase::Diagnostics);
+            const double frac = !isDiag && stepSeconds > 0.0 ? t.seconds[i] / stepSeconds : 0.0;
+            if (isDiag)
+                std::printf("  %d %-13s %9.4f s\n", static_cast<int>(i), phaseName(static_cast<Phase>(i)), t.seconds[i]);
+            else
+                std::printf("  %d %-13s %9.4f s  %5.1f %%  %s\n", static_cast<int>(i), phaseName(static_cast<Phase>(i)),
+                    t.seconds[i], 100.0 * frac, bar(frac, 20).c_str());
         }
 
         const double wall = std::chrono::duration<double>(Clock::now() - wallStart).count();
@@ -293,8 +513,8 @@ int main(int argc, char** argv) {
         std::printf("  Ostalo          %9.3f s  %5.1f %%  %s\n", other, wall > 0 ? 100.0 * other / wall : 0.0,
             bar(wall > 0 ? other / wall : 0.0).c_str());
         std::printf("  Brzina          %9.3f ms/korak | %.2f koraka/s | %.2f Mcelija*korak/s\n",
-            done > 0 ? 1000.0 * t.total() / done : 0.0, t.total() > 0 ? done / t.total() : 0.0,
-            t.total() > 0 ? static_cast<double>(solver.grid().cellCount()) * done / t.total() / 1e6 : 0.0);
+            done > 0 ? 1000.0 * stepSeconds / done : 0.0, stepSeconds > 0 ? done / stepSeconds : 0.0,
+            stepSeconds > 0 ? static_cast<double>(solver.grid().cellCount()) * done / stepSeconds / 1e6 : 0.0);
         if (series) {
             const int    fr = series->frames();
             const double b = static_cast<double>(series->bytes());
@@ -304,10 +524,36 @@ int main(int argc, char** argv) {
             std::printf("  ParaView        %s\n", std::filesystem::absolute(series->pvdPath()).string().c_str());
         }
         std::printf("======================================================================\n");
-        return invalid ? 2 : 0;
+
+        if (!opt.csvPath.empty()) {
+            RunRecord r = makeRunRecord(t, done, n);
+            r.timestamp = localTimestamp();
+            r.machine = detectMachine();
+            r.build = buildInfo();
+            r.impl = opt.impl;
+            r.scenario = cfg.name;
+            r.jacobiIters = cfg.pressureToTolerance ? 0 : cfg.jacobiIters;
+            r.threads = opt.threads;
+            r.schedule = opt.schedule;
+            r.workGroup = opt.workGroup;
+            r.warmupSteps = opt.warmupSteps;
+            r.repetition = opt.repetition;
+            r.tag = opt.tag;
+            r.viz = opt.viz;
+            r.maxCfl = peakCfl;
+            r.maxDivergence = fin.maxDivergence;
+            r.valid = !invalid;
+            std::string err;
+            if (!appendCsvRow(opt.csvPath, r, err)) {
+                std::fprintf(stderr, "Greska: %s\n", err.c_str());
+                return kExitError;
+            }
+            std::printf("CSV: dodan red u %s\n", opt.csvPath.c_str());
+        }
+        return invalid ? kExitInvalidValues : kExitOk;
     }
     catch (const std::exception& e) {
         std::fprintf(stderr, "Greska: %s\n", e.what());
-        return 1;
+        return kExitError;
     }
 }

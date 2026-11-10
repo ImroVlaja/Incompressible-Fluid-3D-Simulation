@@ -41,7 +41,7 @@ build\Release\fluid_serial.exe S1 32 200 --export on --export-format vti-ascii
 | `--export-dir` | putanja | `output` |
 
 Bilo koja `--export-*` opcija sama uključuje izvoz (osim uz `--export off`). Opcije se mogu pisati i kao `--opcija=vrijednost`.
-Stare opcije rade kao i prije: `vtk` (= `--export on`), `every=K`, `dir=PUTANJA`, `noise`, `tol`.
+Stare opcije rade kao i prije: `vtk` (= `--export on`), `every=K`, `dir=PUTANJA`, `tol`.
 Jedina razlika: `vtk` sada piše binarni format umjesto ASCII-ja (za stari format dodaj `--export-format vti-ascii`).
 
 `--export-format vtkhdf` nije ugrađen u C++ (vidi dolje zašto); program tada ispiše kako napraviti `.vtkhdf` konverterom.

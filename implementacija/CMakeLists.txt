@@ -23,9 +23,31 @@ add_library(fluid_core STATIC
     src/SimConfig.cpp
     src/FluidSolver.cpp
     src/VTKExporter.cpp
+    src/RunInfo.cpp
+    src/BenchCsv.cpp
+    src/FieldDump.cpp
 )
 target_include_directories(fluid_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_definitions(fluid_core PRIVATE _CRT_SECURE_NO_WARNINGS)
+
+# Podaci o buildu za CSV mjerenja: commit (osvjezava se pri svakom buildu) i flagovi kompajlera.
+set(FLUID_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_custom_target(fluid_git_info
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            -DOUT=${FLUID_GENERATED_DIR}/fluid_build_info.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/git_info.cmake
+    BYPRODUCTS ${FLUID_GENERATED_DIR}/fluid_build_info.h
+    VERBATIM)
+add_dependencies(fluid_core fluid_git_info)
+target_include_directories(fluid_core PRIVATE ${FLUID_GENERATED_DIR})
+set(FLUID_CONFIG_FLAGS
+    "$<$<CONFIG:Release>:${CMAKE_CXX_FLAGS_RELEASE}>$<$<CONFIG:Debug>:${CMAKE_CXX_FLAGS_DEBUG}>$<$<CONFIG:RelWithDebInfo>:${CMAKE_CXX_FLAGS_RELWITHDEBINFO}>$<$<CONFIG:MinSizeRel>:${CMAKE_CXX_FLAGS_MINSIZEREL}>")
+target_compile_definitions(fluid_core PRIVATE
+    "FLUID_BUILD_TYPE=\"$<CONFIG>\""
+    "FLUID_CXX_FLAGS=\"${CMAKE_CXX_FLAGS} ${FLUID_CONFIG_FLAGS}\"")
+if(WIN32)
+    target_link_libraries(fluid_core PUBLIC user32)
+endif()
 
 # zlib (samo za kompresovani .vti; isti algoritam koji koristi VTK-ov vtkZLibDataCompressor).
 # Prevodi se direktno iz izvornih fajlova: zlib-ov CMakeLists trazi CMake < 3.5, sto CMake 4 odbija.
@@ -78,9 +100,11 @@ if(FLUID_BUILD_TESTS)
     FetchContent_MakeAvailable(googletest)
 
     enable_testing()
-    add_executable(test_solver tests/test_solver.cpp)
+    add_executable(test_solver tests/test_solver.cpp tests/test_bench.cpp tests/test_viz.cpp)
     target_link_libraries(test_solver PRIVATE fluid_core GTest::gtest_main)
 
     include(GoogleTest)
-    gtest_discover_tests(test_solver)
+    # Otkrivanje pri pokretanju ctest-a, ne odmah poslije linkovanja: na Windowsu antivirus zna
+    # nakratko zakljucati tek napravljen exe, pa bi build povremeno pao bez stvarne greske.
+    gtest_discover_tests(test_solver DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 60)
 endif()

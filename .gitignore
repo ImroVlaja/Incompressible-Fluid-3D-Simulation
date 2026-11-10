@@ -1,0 +1,17 @@
+build/
+__pycache__/
+
+# Izlaz simulacije za ParaView i sirovi dumpovi (veliki, uvijek se mogu ponovo napraviti)
+*.vti
+*.pvd
+*.vtkhdf
+dumps/
+viz/renders/
+
+# Mjerenja: CSV, machine.json, grafike i summary.md se cuvaju; sirovi dumpovi i logovi su veliki,
+# a --quick pokretanja su samo provjera alata.
+bench/results/*/dumps/
+bench/results/*/logs/
+bench/results/*/*_quick*.csv
+bench/results/plots_quick/
+bench/results/summary_quick.md
