@@ -13,7 +13,7 @@
 #   - fluid_<S>_N<n>.vtkhdf  jedan fajl, iz tools/vti_to_vtkhdf.py (ParaView >= 5.12)
 #   - obrazac "fluid_S2_N32_*.vti" (stari nacin; radi i sa starim ASCII fajlovima)
 #
-# Sta je ubrzano u odnosu na prethodnu verziju (prikaz je isti):
+# Zbog brzine ucitavanja i reprodukcije:
 #   - cita se samo polje "c" (velocity se za prikaz ne koristi: 3/5 podataka manje po frameu);
 #   - prepreka (solid) i okvir kutije se racunaju JEDNOM iz prvog koraka (ForceTime), ne u svakom frameu;
 #   - CellDatatoPointData ne prosljedjuje celijske nizove dalje (manje memorije i kopiranja);
@@ -26,7 +26,6 @@ import os
 
 from paraview.simple import *
 
-# ----------------------------- podesavanja -----------------------------------
 try:
     _HERE = os.path.dirname(os.path.abspath(__file__))
 except NameError:                                  # "Run Script" u nekim verzijama nema __file__
@@ -41,7 +40,6 @@ CACHE_LIMIT_MB = 2048                             # gornja granica tog kesa
 
 # nivoi dima i njihova prozirnost (od spoljnjeg, rijetkog ka gustom jezgru)
 ISO_LEVELS = [(0.05, 0.18), (0.15, 0.28), (0.35, 0.45), (0.60, 0.70)]
-# -----------------------------------------------------------------------------
 
 
 def open_source(src):
@@ -106,7 +104,7 @@ select_cell_arrays(reader, ["c"])                 # samo dim; brzina se ne crta
 _tv = getattr(reader, "TimestepValues", None)
 times = [_tv] if isinstance(_tv, (int, float)) else list(_tv or [])
 
-# --- staticni dio (prepreka, okvir): drugi citac zakucan na prvi korak, racuna se jednom ---
+# Staticni dio (prepreka, okvir): drugi citac zakucan na prvi korak, racuna se jednom
 static_reader = OpenDataFile(first)
 RenameSource("fluid_staticno", static_reader)
 select_cell_arrays(static_reader, ["solid"])
@@ -177,7 +175,6 @@ box_disp = Show(box, view)
 box_disp.DiffuseColor = [0.6, 0.65, 0.8]
 box_disp.AmbientColor = [0.6, 0.65, 0.8]
 
-# ----------------------------- pogled ----------------------------------------
 view.OrientationAxesVisibility = 0
 view.CameraPosition = [1.9, -1.9, 0.9]
 view.CameraFocalPoint = [0.5, 0.5, 0.45]
@@ -209,7 +206,6 @@ for prop, value in (("UseDepthPeeling", 1), ("MaximumNumberOfPeels", 50)):
     except Exception:
         pass
 
-# ----------------------------- animacija -------------------------------------
 scene = GetAnimationScene()
 scene.UpdateAnimationUsingDataTimeSteps()          # "Snap To TimeSteps": tacno vremena iz fajla
 scene.GoToLast()                                   # prikazi zadnji korak; Play pusta od pocetka

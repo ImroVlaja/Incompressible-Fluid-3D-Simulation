@@ -17,7 +17,6 @@ import os
 
 from paraview.simple import *
 
-# ----------------------------- podesavanja -----------------------------------
 try:
     _HERE = os.path.dirname(os.path.abspath(__file__))
 except NameError:
@@ -44,7 +43,6 @@ ISO_LEVELS = [(0.04, 0.05), (0.08, 0.06), (0.14, 0.08), (0.22, 0.10), (0.32, 0.1
 # samo za MODE = "volume"
 VOLUME_UNIT_DISTANCE = 0.25
 VOLUME_OPACITY_SCALE = 0.6
-# -----------------------------------------------------------------------------
 
 
 def open_source(src):
@@ -114,7 +112,7 @@ select_cell_arrays(reader, ["c"])
 _tv = getattr(reader, "TimestepValues", None)
 times = [_tv] if isinstance(_tv, (int, float)) else list(_tv or [])
 
-# --- dijagnostika: sta zaista pise u polju c (otkriva da li je problem u podacima ili u prikazu) ---
+# Dijagnostika: sta zaista pise u polju c (otkriva da li je problem u podacima ili u prikazu)
 if PRINT_STATS and times:
     picks = sorted(set([times[0], times[len(times) // 2], times[-1]]))
     for t in picks:
@@ -125,7 +123,7 @@ if PRINT_STATS and times:
         except Exception as e:
             print("[stats] t = %g: nije uspjelo (%s)" % (t, e))
 
-# --- staticni dio (prepreka, okvir) ---
+# Staticni dio (prepreka, okvir)
 static_reader = OpenDataFile(first)
 RenameSource("fluid_staticno", static_reader)
 select_cell_arrays(static_reader, ["solid"])
@@ -137,7 +135,7 @@ has_solid = "solid" in static.CellData.keys()
 
 pts = cell_point_data(reader, "pts")
 
-# --- gusce uzorkovanje + zagladjivanje ---
+# Gusce uzorkovanje + zagladjivanje
 smoke = pts
 if UPSAMPLE > 1:
     try:
@@ -234,7 +232,6 @@ box_disp.DiffuseColor = frame_rgb
 box_disp.AmbientColor = frame_rgb
 set_prop(box_disp, "Opacity", 0.6)
 
-# ----------------------------- pogled ----------------------------------------
 view.OrientationAxesVisibility = 0
 view.CameraPosition = [1.9, -1.9, 0.9]
 view.CameraFocalPoint = [0.5, 0.5, 0.45]
@@ -251,7 +248,6 @@ if MODE == "iso":
     set_prop(view, "UseDepthPeeling", 1)
     set_prop(view, "MaximumNumberOfPeels", 50)
 
-# ----------------------------- animacija -------------------------------------
 scene = GetAnimationScene()
 scene.UpdateAnimationUsingDataTimeSteps()
 scene.GoToLast()

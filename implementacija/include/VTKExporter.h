@@ -37,8 +37,7 @@ struct VtiWriteOptions {
 
 class VTKExporter {
 public:
-    // Stari ASCII izvoz (sva polja). Ponasanje nepromijenjeno.
-    // Vraca false ako se fajl ne moze napraviti ili upisati. NaN/Inf se upisuju kao 0.
+    // ASCII izvoz svih polja; pravi nedostajuce foldere. NaN/Inf se upisuju kao 0.
     static bool writeVTI(const Grid3D& grid, const std::string& path);
 
     // Izvoz sa izborom kodiranja i polja. Pomocni baferi su clanovi objekta i ponovo se koriste
@@ -47,11 +46,11 @@ public:
     bool write(const Grid3D& grid, const std::string& path, const VtiWriteOptions& opt);
     std::uint64_t lastFileBytes() const { return lastBytes_; }
 
-    // Da li je program preveden sa zlib podrskom (CMake opcija FLUID_WITH_ZLIB).
+    // CMake opcija FLUID_WITH_ZLIB.
     static bool zlibAvailable();
 
-    // Putanja slike jednog koraka: <dir>/fluid_<scenarij>_N<n>_<korak 6 cifara>.vti
-    // ParaView takve fajlove sam grupise u vremensku seriju.
+    // <dir>/fluid_<scenarij>_N<n>_<korak sa 6 cifara>.vti: nule ispred koraka daju abecedni
+    // redoslijed jednak vremenskom, pa ParaView fajlove sam grupise u seriju.
     static std::string framePath(const std::string& dir, const std::string& scenario, int n, int step);
 
     // Brzina u centru svake celije: srednja vrijednost dvije stranice po osi.
@@ -62,9 +61,9 @@ private:
     bool writeAscii(const Grid3D& grid, const std::string& path, const ExportFields& f);
     bool writeBinary(const Grid3D& grid, const std::string& path, const VtiWriteOptions& opt);
 
-    std::vector<float>              velocity_;   // brzina u centrima celija
-    std::vector<float>              cleanC_;     // kopija c samo ako ima NaN/Inf
-    std::vector<std::vector<std::uint8_t>> packed_;  // kodirani blokovi po nizu (zaglavlje + podaci)
+    std::vector<float>              velocity_;
+    std::vector<float>              cleanC_;     // samo kad c ima NaN/Inf
+    std::vector<std::vector<std::uint8_t>> packed_;  // zlib zaglavlje + blokovi, po nizu
     std::uint64_t                   lastBytes_ = 0;
 };
 
@@ -78,13 +77,13 @@ public:
     VtiSeriesWriter(const VtiSeriesWriter&) = delete;
     VtiSeriesWriter& operator=(const VtiSeriesWriter&) = delete;
 
-    bool open();                                              // napravi folder (jednom)
+    bool open();
     bool writeFrame(const Grid3D& grid, int step, double time);
-    bool finish();                                            // upisi .pvd (samo prvi put)
+    bool finish();                                            // upisuje .pvd samo prvi put
 
     int                frames() const { return static_cast<int>(entries_.size()); }
     std::uint64_t      bytes() const { return bytes_; }
-    double             seconds() const { return seconds_; }   // vrijeme pisanja frameova + .pvd
+    double             seconds() const { return seconds_; }   // frameovi + .pvd
     int                lastStep() const { return entries_.empty() ? -1 : entries_.back().step; }
     const std::string& firstPath() const { return first_; }
     const std::string& lastPath() const { return last_; }

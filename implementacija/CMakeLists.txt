@@ -5,10 +5,6 @@ project(FluidSim3D
     DESCRIPTION "P10 - 3D simulacija nekompresibilnog fluida (Stable Fluids, MAC mreza)"
     LANGUAGES C CXX)
 
-
-
-# Opcije
-# ---------------------------------------------------------------------------
 option(FLUID_BUILD_TESTS "Prevedi GoogleTest testove (T1-T6)" ON)
 option(FLUID_WITH_ZLIB "zlib kompresija za binarni .vti izvoz (preuzima zlib 1.3.1, ~1 MB izvornog koda)" ON)
 
@@ -21,11 +17,7 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-
-
-
-# Jezgro simulacije (biblioteka koju koriste i program i testovi)
-# ---------------------------------------------------------------------------
+# Biblioteka, da program i testovi koriste isti prevedeni kod.
 add_library(fluid_core STATIC
     src/Grid3D.cpp
     src/SimConfig.cpp
@@ -71,17 +63,9 @@ else()
     target_compile_options(fluid_core PUBLIC -Wall -Wextra -Wpedantic)
 endif()
 
-
-
-# Glavni program (serijska implementacija)
-# ---------------------------------------------------------------------------
 add_executable(fluid_serial src/main.cpp)
 target_link_libraries(fluid_serial PRIVATE fluid_core)
 
-
-
-# Testovi (GoogleTest + CTest)
-# ---------------------------------------------------------------------------
 if(FLUID_BUILD_TESTS)
     include(FetchContent)
     FetchContent_Declare(

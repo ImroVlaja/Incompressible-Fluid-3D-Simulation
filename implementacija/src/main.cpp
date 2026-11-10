@@ -13,20 +13,6 @@
 #include "SimConfig.h"
 #include "VTKExporter.h"
 
-// fluid_serial [scenarij] [N] [broj_koraka] [opcije...]
-//   scenarij: S0..S4 (podrazumijevano S1), N: broj celija po osi (32), broj_koraka (1)
-//   Izvoz je podrazumijevano ISKLJUCEN. Opcije (bilo kojim redom, "--opcija X" ili "--opcija=X"):
-//     --export on|off            ukljuci/iskljuci izvoz za ParaView
-//     --export-format vti|vti-ascii   binarni .vti (podrazumijevano) ili stari ASCII .vti
-//     --export-compress zlib|none     kompresija binarnog .vti (podrazumijevano zlib ako je ugradjen)
-//     --export-level 1..9        nivo zlib kompresije (1 = najbrze)
-//     --export-every N           svaki N-ti korak (uvijek i korak 0 i zadnji korak); podrazumijevano 10
-//     --export-fields LISTA      npr. c,solid ili c,velocity,solid (podrazumijevano sva)
-//     --export-dir PUTANJA       folder (podrazumijevano "output")
-//   Bilo koja --export-* opcija ukljucuje izvoz, osim ako je zadano --export off.
-//   Stare opcije i dalje rade: noise, tol, vtk (= --export on), every=K, dir=PUTANJA.
-//   Dijagnostika (faza 7) se ispisuje u tabeli, a na kraju profil vremena i sazetak izvrsavanja.
-
 namespace {
 
     using Clock = std::chrono::steady_clock;
@@ -34,6 +20,7 @@ namespace {
     struct Options {
         bool            noise = false;
         bool            tol = false;
+        // Bilo koja --export-* opcija ukljucuje izvoz (exportImplied), osim ako je izricito zadano --export off.
         int             exportSwitch = -1;  // -1 = nije zadano, 0 = off, 1 = on
         bool            exportImplied = false;
         int             every = 10;
@@ -131,7 +118,7 @@ namespace {
                     return 1;
                 }
             }
-            // --- stare opcije ---
+            // stari oblik opcija, bez "--"
             else if (a == "noise") o.noise = true;
             else if (a == "tol") o.tol = true;
             else if (a == "vtk") o.exportSwitch = o.exportSwitch == 0 ? 0 : 1;
@@ -229,7 +216,6 @@ int main(int argc, char** argv) {
             solver.applyBoundaries();
         }
 
-        // --- izvoz ----------------------------------------------------------------------
         std::unique_ptr<VtiSeriesWriter> series;
         if (opt.exportOn()) {
             series = std::make_unique<VtiSeriesWriter>(opt.dir, cfg.name, n, opt.vti);
@@ -248,28 +234,27 @@ int main(int argc, char** argv) {
             return true;
         };
 
-        // --- dijagnostika: tabela, prvo stanje prije prvog koraka ----------------------
         printDiagHeader();
         Diagnostics d0 = solver.computeDiagnostics();
         printDiagRow(d0);
         if (opt.noise) std::printf("(slucajne brzine: max |div u| prije prvog koraka = %.3e)\n", d0.maxDivergence);
         if (series && !writeFrame()) return 1;
 
-        int  printedCount = 0;      // koliko je dijagnostika iz faze 7 vec ispisano
-        int  lastPrintedStep = 0;   // korak zadnjeg ispisanog reda
+        int  printedCount = 0;
+        int  lastPrintedStep = 0;
         bool invalid = !d0.ok();
         for (int s = 0; s < steps && !invalid; ++s) {
             solver.step();
-            if (solver.diagnosticsCount() > printedCount) {   // nova dijagnostika iz faze 7
+            if (solver.diagnosticsCount() > printedCount) {
                 printedCount = solver.diagnosticsCount();
                 printDiagRow(solver.lastDiagnostics());
                 lastPrintedStep = solver.lastDiagnostics().step;
-                if (!solver.lastDiagnostics().ok()) invalid = true;   // NaN/Inf ili c van [0,1]: zaustavi
+                if (!solver.lastDiagnostics().ok()) invalid = true;   // NaN/Inf ili c van [0,1]: dalji koraci nemaju smisla
             }
             if (series && solver.stepCount() % opt.every == 0 && !writeFrame()) return 1;
         }
 
-        // stanje poslije zadnje projekcije (dopunjava tabelu ako zadnji korak nije bio na redu)
+        // Zadnji korak ne mora biti visekratnik diagnosticsEvery, pa se stanje na kraju mjeri posebno.
         const Diagnostics fin = solver.computeDiagnostics();
         if (fin.step != lastPrintedStep) printDiagRow(fin);
         if (!fin.ok()) invalid = true;
@@ -286,7 +271,6 @@ int main(int argc, char** argv) {
         if (cfg.pressureToTolerance) std::printf(" | relativni rezidual = %.3e", solver.lastRelativeResidual());
         std::printf("\nNajveci CFL: %.3f\n", std::max(solver.peakCfl(), fin.cfl));
 
-        // profil po fazama (E2)
         const PhaseTimes& t = solver.phaseTimes();
         const int         done = solver.stepCount();
         std::printf("\nVrijeme po fazama (ukupno %.4f s, %.3f ms po koraku):\n", t.total(),
@@ -297,7 +281,6 @@ int main(int argc, char** argv) {
                 t.seconds[i], 100.0 * frac, bar(frac, 20).c_str());
         }
 
-        // --- sazetak izvrsavanja (samo nekoliko redova teksta; nista se ne cuva) ----------
         const double wall = std::chrono::duration<double>(Clock::now() - wallStart).count();
         const double exportS = series ? series->seconds() : 0.0;
         const double other = std::max(0.0, wall - t.total() - exportS);

@@ -4,12 +4,14 @@
 #include <cstdint>
 #include <vector>
 
-// Stranica u(i,j,k) razdvaja celije (i-1,j,k) i (i,j,k); analogno za v i w.
-
 struct Vec3 {
     float x, y, z;
 };
 
+// MAC mreza (spec. 2.1): p, c i theta u centrima celija, svaka komponenta brzine na stranicama
+// okomitim na svoju osu. Stranica u(i,j,k) lezi na x = i*h i razdvaja celije (i-1,j,k) i (i,j,k),
+// pa po x ima N+1 uzoraka; analogno v po y i w po z.
+// Raspored u memoriji: i najbrze, pa j, pa k.
 class Grid3D {
 public:
     explicit Grid3D(int n);
@@ -17,30 +19,29 @@ public:
     int   n() const { return n_; }
     float h() const { return h_; }
 
-    // --- broj uzoraka ------
     std::size_t cellCount() const { return std::size_t(n_) * n_ * n_; }
     std::size_t uCount() const { return std::size_t(n_ + 1) * n_ * n_; }
     std::size_t vCount() const { return std::size_t(n_) * (n_ + 1) * n_; }
     std::size_t wCount() const { return std::size_t(n_) * n_ * (n_ + 1); }
 
-    // indeksiranje (bez provjere granica, zbog brzine)
-    std::size_t idxC(int i, int j, int k) const {  // i, j, k in [0, N)
+    // Bez provjere granica: pozivaju se u najunutrasnjijim petljama.
+    std::size_t idxC(int i, int j, int k) const {  // i, j, k u [0, N)
         return std::size_t(i) + std::size_t(n_) * (std::size_t(j) + std::size_t(n_) * k);
     }
-    std::size_t idxU(int i, int j, int k) const {  // i in [0, N], j, k in [0, N)
+    std::size_t idxU(int i, int j, int k) const {  // i u [0, N]
         return std::size_t(i) + std::size_t(n_ + 1) * (std::size_t(j) + std::size_t(n_) * k);
     }
-    std::size_t idxV(int i, int j, int k) const {  // j in [0, N], i, k in [0, N)
+    std::size_t idxV(int i, int j, int k) const {  // j u [0, N]
         return std::size_t(i) + std::size_t(n_) * (std::size_t(j) + std::size_t(n_ + 1) * k);
     }
-    std::size_t idxW(int i, int j, int k) const {  // k in [0, N], i, j in [0, N)
+    std::size_t idxW(int i, int j, int k) const {  // k u [0, N]
         return std::size_t(i) + std::size_t(n_) * (std::size_t(j) + std::size_t(n_) * k);
     }
 
     bool inBounds(int i, int j, int k) const {
         return i >= 0 && i < n_ && j >= 0 && j < n_ && k >= 0 && k < n_;
     }
-    // celija izvan kutije je zid. jedno pravilo  i za zidove kutije i prepreku
+    // Celija izvan kutije se tretira kao cvrsta, pa zidovi kutije i prepreka imaju isto pravilo.
     bool isSolid(int i, int j, int k) const {
         return !inBounds(i, j, k) || solid[idxC(i, j, k)] != 0;
     }
@@ -48,7 +49,7 @@ public:
     void setSolid(int i, int j, int k, bool s) { solid[idxC(i, j, k)] = s ? 1 : 0; }
     std::size_t solidCount() const;
 
-    // pozicije uzoraka u prostoru [m] treba za advekciju i to 
+    // Polozaji uzoraka [m].
     Vec3 cellCenter(int i, int j, int k) const {
         return {(i + 0.5f) * h_, (j + 0.5f) * h_, (k + 0.5f) * h_};
     }
@@ -56,15 +57,14 @@ public:
     Vec3 vPos(int i, int j, int k) const { return {(i + 0.5f) * h_, j * h_, (k + 0.5f) * h_}; }
     Vec3 wPos(int i, int j, int k) const { return {(i + 0.5f) * h_, (j + 0.5f) * h_, k * h_}; }
 
-    // sva fiz polja = 0 
+    // Brise fizicka polja; maska prepreke ostaje.
     void clearFields();
 
-    // --- polja 
-    std::vector<float> u, v, w;   // brzina na stranicama
-    std::vector<float> p;      // pritisak
-    std::vector<float> c;     // konc dima 
-    std::vector<float> theta;    // temp
-    std::vector<std::uint8_t> solid;  // 1 = cvrsta celija
+    std::vector<float> u, v, w;
+    std::vector<float> p;
+    std::vector<float> c;       // koncentracija dima/boje, [0, 1]
+    std::vector<float> theta;   // temperatura relativno prema okolini, 1 u izvoru (S3)
+    std::vector<std::uint8_t> solid;
 
 private:
     int   n_;

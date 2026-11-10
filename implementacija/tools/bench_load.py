@@ -36,7 +36,6 @@ except ImportError:  # stariji VTK
 ISO = [0.05, 0.15, 0.35, 0.60]
 
 
-# ----------------------------------------------------------------------------- izvori
 class VtiSeries:
     """Kao ParaView-ov PVD/file-series citac: jedan XML citac, mijenja se ime fajla po frameu."""
 
@@ -101,7 +100,6 @@ def open_source(src):
     return HdfSeries(src) if src.lower().endswith(".vtkhdf") or src.lower().endswith(".hdf") else VtiSeries(src)
 
 
-# ----------------------------------------------------------------------------- pipeline
 def contour(inp, array, value):
     f = vtkContourFilter()
     f.SetInputData(inp)

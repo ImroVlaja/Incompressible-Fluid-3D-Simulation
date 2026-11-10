@@ -30,22 +30,21 @@ void FluidSolver::reset() {
 }
 
 void FluidSolver::step() {
-    // Svaka faza se mjeri posebno (E2: profil po fazama).
-    timed(Phase::Source, [&] { applySource(); });       // 0 Izvor
-    timed(Phase::Advection, [&] { advect(); });            // 1 Advekcija
-    timed(Phase::Forces, [&] { applyForces(); });       // 2 Sile
-    timed(Phase::Boundaries, [&] { applyBoundaries(); });   // 3 Granice
-    timed(Phase::Divergence, [&] { computeDivergence(); }); // 4 Divergencija
-    timed(Phase::Pressure, [&] {                            // 5 Pritisak
+    timed(Phase::Source, [&] { applySource(); });
+    timed(Phase::Advection, [&] { advect(); });
+    timed(Phase::Forces, [&] { applyForces(); });
+    timed(Phase::Boundaries, [&] { applyBoundaries(); });
+    timed(Phase::Divergence, [&] { computeDivergence(); });
+    timed(Phase::Pressure, [&] {
         if (cfg_.pressureToTolerance)
             solvePressureToTolerance(cfg_.tolerance, cfg_.maxPressureIters);
         else
             solvePressure();
         });
-    timed(Phase::Projection, [&] { projectVelocity(); });   // 6 Projekcija (+ ponovo granice)
+    timed(Phase::Projection, [&] { projectVelocity(); });
     ++steps_;
     if (cfg_.diagnosticsEvery > 0 && steps_ % cfg_.diagnosticsEvery == 0) {
-        timed(Phase::Diagnostics, [&] {                     // 7 Dijagnostika (povremeno)
+        timed(Phase::Diagnostics, [&] {
             lastDiag_ = computeDiagnostics();
             ++diagCount_;
             peakCfl_ = std::max(peakCfl_, lastDiag_.cfl);
@@ -53,11 +52,7 @@ void FluidSolver::step() {
     }
 }
 
-
-// Pocetni uslovi
-// ---------------------------------------------------------------------------
-
-// Celija je cvrsta ako joj je centar unutar kugle prepreke
+// Spec. 2.9: celija je cvrsta ako joj je centar unutar kugle.
 void FluidSolver::buildObstacleMask() {
     std::fill(grid_.solid.begin(), grid_.solid.end(), std::uint8_t{ 0 });
     if (!cfg_.hasObstacle) return;
@@ -71,7 +66,7 @@ void FluidSolver::buildObstacleMask() {
                     grid_.setSolid(i, j, k, true);
 }
 
-// Celije izvora se odrede jednom
+// Izvor se ne mijenja kroz vrijeme, pa se njegove celije odrede jednom umjesto u svakom koraku.
 void FluidSolver::buildSourceCells() {
     sourceCells_.clear();
     if (!cfg_.hasSource) return;
@@ -86,8 +81,6 @@ void FluidSolver::buildSourceCells() {
                     sourceCells_.push_back(grid_.idxC(i, j, k));
 }
 
-// Faza 0 - Izvor
-// -------------------------------------------------------------
 void FluidSolver::applySource() {
     for (std::size_t idx : sourceCells_) {
         grid_.c[idx] = 1.0f;
@@ -95,37 +88,30 @@ void FluidSolver::applySource() {
     }
 }
 
-
-// Faza 3 - granice 
-// Stranica ima brzinu = 0 ako je bar jedna od dvije celije koje razdvaja cvrsta
-// ---------------------------------------------------------------------------
+// Zid je nepropustan i bez trenja (spec. 2.9): nula je samo komponenta okomita na zid, tj.
+// brzina na stranici kojoj je bar jedna od dvije susjedne celije cvrsta.
 void FluidSolver::applyBoundaries() {
     Grid3D& g = grid_;
     const int n = g.n();
 
-    // u: stranica (i,j,k) izmedju celija (i-1,j,k) i (i,j,k)
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i <= n; ++i)
                 if (g.isSolid(i - 1, j, k) || g.isSolid(i, j, k)) g.u[g.idxU(i, j, k)] = 0.0f;
 
-    // v: stranica (i,j,k) izmedju celija (i,j-1,k) i (i,j,k)
     for (int k = 0; k < n; ++k)
         for (int j = 0; j <= n; ++j)
             for (int i = 0; i < n; ++i)
                 if (g.isSolid(i, j - 1, k) || g.isSolid(i, j, k)) g.v[g.idxV(i, j, k)] = 0.0f;
 
-    // w: stranica (i,j,k) izmedju celija (i,j,k-1) i (i,j,k)
     for (int k = 0; k <= n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i)
                 if (g.isSolid(i, j, k - 1) || g.isSolid(i, j, k)) g.w[g.idxW(i, j, k)] = 0.0f;
 }
 
-
-// Faza 4 - Divergencija, formula (7):
-//   d = [(u_{i+1} - u_i) + (v_{j+1} - v_j) + (w_{k+1} - w_k)] / h
-// ---------------------------------------------------------------------------
+// Formula (7): d = [(u_{i+1} - u_i) + (v_{j+1} - v_j) + (w_{k+1} - w_k)] / h.
+// Na MAC mrezi celija (i,j,k) ima lijevu stranicu u(i) i desnu u(i+1).
 void FluidSolver::computeDivergence() {
     const Grid3D& g = grid_;
     const int     n = g.n();
@@ -153,11 +139,9 @@ double FluidSolver::maxAbsDivergence() const {
     return m;
 }
 
-
-// Faza 5 - Pritisak, Jacobi, formula (8):
-//   p_novo = [ sum p_susjed - (rho h^2 / dt) d ] / n
-// suma ide po fluidnim susjedima, n je njihov broj (zid/prepreka nisu susjedi).
-// ---------------------------------------------------------------------------
+// Formula (8): p_novo = [sum p_susjed - (rho h^2 / dt) d] / n, suma po fluidnim susjedima.
+// Brojanjem samo fluidnih susjeda u n je ugradjen uslov da kroz zid nema protoka
+// (Bridson 2007, pogl. 4).
 void FluidSolver::jacobiIteration() {
     const Grid3D& g = grid_;
     const int     n = g.n();
@@ -181,13 +165,13 @@ void FluidSolver::jacobiIteration() {
                 if (g.isFluid(i, j + 1, k)) { sum += pOld[g.idxC(i, j + 1, k)]; ++cnt; }
                 if (g.isFluid(i, j, k - 1)) { sum += pOld[g.idxC(i, j, k - 1)]; ++cnt; }
                 if (g.isFluid(i, j, k + 1)) { sum += pOld[g.idxC(i, j, k + 1)]; ++cnt; }
-                // fluidna celija potpuno okruzena cvrstim: nema jednacine, p = 0
+                // Fluidna celija potpuno okruzena cvrstim nema jednacinu pritiska.
                 pNew_[idx] = cnt > 0 ? (sum - coef * div_[idx]) / static_cast<float>(cnt) : 0.0f;
             }
-    grid_.p.swap(pNew_);  // zamjena uloga bafera, bez kopiranja
+    grid_.p.swap(pNew_);
 }
 
-// Srednja vrijednost se racuna u double (spec. 5.2, redukcije).
+// Suma u double (spec. 5.2): redoslijed sabiranja ne smije primjetno mijenjati rezultat.
 void FluidSolver::subtractMeanPressure() {
     double sum = 0.0;
     std::size_t cnt = 0;
@@ -199,15 +183,14 @@ void FluidSolver::subtractMeanPressure() {
         if (!grid_.solid[idx]) grid_.p[idx] -= mean;
 }
 
-// Fiksni broj iteracija K (isti posao u svim implementacijama).
-// Pocetna vrijednost je pritisak iz proslog koraka (grid_.p se ne brise).
+// grid_.p se ne brise: pritisak iz proslog koraka je pocetna vrijednost, jer se sporo mijenja
+// (spec. 2.7).
 void FluidSolver::solvePressure() {
     for (int m = 0; m < cfg_.jacobiIters; ++m) jacobiIteration();
     subtractMeanPressure();
     lastPressureIters_ = cfg_.jacobiIters;
 }
 
-// Rad do tolerance: relativni rezidual = rezidual / pocetni rezidual.
 int FluidSolver::solvePressureToTolerance(float tol, int maxIters) {
     const double r0 = pressureResidual();
     int    m = 0;
@@ -253,11 +236,8 @@ double FluidSolver::pressureResidual() const {
     return std::sqrt(acc);
 }
 
-
-// Faza 6 - Projekcija, formula (5):
-//   u_nova = u - (dt/rho) * (p_i - p_{i-1}) / h
-// Samo za stranice izmedju dvije fluidne celije; ostale ostaju 0 (granice).
-// ---------------------------------------------------------------------------
+// Formula (5): u -= (dt/rho) (p_i - p_{i-1}) / h. Stranica u(i) lezi izmedju celija i-1 i i,
+// pa koristi samo njihovu razliku pritiska. Stranice uz cvrste celije se preskacu i ostaju 0.
 void FluidSolver::projectVelocity() {
     Grid3D& g = grid_;
     const int   n = g.n();
@@ -284,17 +264,13 @@ void FluidSolver::projectVelocity() {
     applyBoundaries();
 }
 
-
-// Faza 1 - Advekcija
-// ---------------------------------------------------------------------------
-// Trilinearna interpolacija. Ako su lo/hi zadani, vraca se i min/max od 8 susjednih uzoraka
-// (limiter za MacCormack/BFECC). Aritmetika interpolacije je ista kao u staroj verziji,
-// pa je semi-Lagrange rezultat bit-tacno isti.
 namespace {
+    // Ako su lo/hi zadani, vraca i min/max 8 uzoraka oko tacke (limiter za MacCormack/BFECC,
+    // Selle i dr. 2008).
     float sampleField(const std::vector<float>& f, int n, float h, Stagger where, Vec3 x,
         float* lo = nullptr, float* hi = nullptr) {
-        // dimenzije polja i ofset prvog uzorka (u jedinicama h): celije su na (i + 0.5) h,
-        // u-stranice na i h po x, v po y, w po z - isto kao uPos/vPos/wPos u Grid3D.
+        // Ofset prvog uzorka u jedinicama h: centri celija su na (i + 0.5) h, a stranice
+        // na i h duz svoje ose (isto kao uPos/vPos/wPos u Grid3D).
         int   nx = n, ny = n, nz = n;
         float ox = 0.5f, oy = 0.5f, oz = 0.5f;
         switch (where) {
@@ -304,12 +280,12 @@ namespace {
         case Stagger::Cell: break;
         }
 
-        // 1) tacka ostaje unutar kutije (zid ne propusta dim ni temperaturu)
+        // Zid ne propusta dim ni temperaturu, pa tacka unazad ostaje u kutiji (spec. 2.9).
         x.x = std::min(std::max(x.x, 0.0f), 1.0f);
         x.y = std::min(std::max(x.y, 0.0f), 1.0f);
         x.z = std::min(std::max(x.z, 0.0f), 1.0f);
 
-        // 2) koordinate u mrezi uzoraka, ogranicene na [0, dim-1] da 8 susjeda uvijek postoji
+        // Ogranicenje na [0, dim-1] i i0 <= dim-2, da svih 8 susjeda postoji.
         const float gx = std::min(std::max(x.x / h - ox, 0.0f), static_cast<float>(nx - 1));
         const float gy = std::min(std::max(x.y / h - oy, 0.0f), static_cast<float>(ny - 1));
         const float gz = std::min(std::max(x.z / h - oz, 0.0f), static_cast<float>(nz - 1));
@@ -324,12 +300,12 @@ namespace {
         const float ty = gy - static_cast<float>(j0);
         const float tz = gz - static_cast<float>(k0);
 
-        // raspored u memoriji: i najbrze, pa j, pa k (isto kao idxC/idxU/idxV/idxW)
         auto at = [&](int i, int j, int k) {
             return f[static_cast<std::size_t>(i) + static_cast<std::size_t>(nx) *
                 (static_cast<std::size_t>(j) + static_cast<std::size_t>(ny) * k)];
             };
-        // a + t (b - a): za a == b daje tacno a (konstantno polje ostaje konstantno)
+        // Oblik a + t (b - a) za a == b daje tacno a, pa konstantno polje ostaje tacno
+        // konstantno (test T2).
         auto lerp = [](float a, float b, float t) { return a + t * (b - a); };
 
         const float a000 = at(i0, j0, k0), a100 = at(i1, j0, k0);
@@ -361,8 +337,9 @@ Vec3 FluidSolver::velocityAt(Vec3 x) const {
             interpolate(grid_.w, Stagger::W, x) };
 }
 
-// x - signedDt * u(x); RK2 (midpoint): xm = x - 0.5 signedDt u(x), xb = x - signedDt u(xm).
-// Brzina se uvijek cita iz polja s pocetka koraka (grid_ se mijenja tek pri zamjeni).
+// RK2 (midpoint): xm = x - 0.5 signedDt u(x), rezultat x - signedDt u(xm).
+// Brzina se cita iz grid_, koji advekcija mijenja tek pri zamjeni bafera na kraju faze,
+// pa je to uvijek polje s pocetka koraka (spec. 2.4).
 Vec3 FluidSolver::trace(Vec3 x, float signedDt) const {
     const Vec3 v1 = velocityAt(x);
     if (!cfg_.rk2Backtrace)
@@ -373,14 +350,13 @@ Vec3 FluidSolver::trace(Vec3 x, float signedDt) const {
     return Vec3{ x.x - signedDt * v2.x, x.y - signedDt * v2.y, x.z - signedDt * v2.z };
 }
 
-// Advekcija jednog polja src -> dst.
-//  SemiLagrange: dst(x) = src(xb)                                         (formula (3))
-//  MacCormack:   hat(x) = src(xb);  back(x) = hat(xf);
-//                dst(x) = hat(x) + 0.5 (src(x) - back(x)),  ogranicen na [min, max] 8 susjeda u xb
-//  BFECC:        hat(x) = src(xb);  back(x) = hat(xf);
-//                err(x) = src(x) + 0.5 (src(x) - back(x));  dst(x) = err(xb), isto ogranicen
-// xb = trace(x, +dt) (nazad), xf = trace(x, -dt) (naprijed).
-// Tacke uz zid/prepreku (maskirane) su 0, kao i ranije.
+// xb = trace(x, +dt), xf = trace(x, -dt).
+//  SemiLagrange (formula (3)): dst(x) = src(xb)
+//  MacCormack:  hat(x) = src(xb);  dst(x) = hat(x) + 0.5 (src(x) - hat(xf))
+//  BFECC:       hat(x) = src(xb);  err(x) = src(x) + 0.5 (src(x) - hat(xf));  dst(x) = err(xb)
+// Kod MacCormack i BFECC rezultat se ogranicava na [min, max] 8 uzoraka src oko xb, jer
+// korekcija greske inace pravi nove ekstreme i nestabilnost (Selle i dr. 2008).
+// Uzorci na cvrstim celijama i stranicama uz njih su 0.
 void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where) {
     const Grid3D& g = grid_;
     const int     n = g.n();
@@ -420,13 +396,12 @@ void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>&
         return sampleField(f, n, h, where, x, lo, hi);
         };
 
-    // Prolaz 1: semi-Lagrange korak. Za SL ide direktno u dst, za ostale u hat_.
-    std::vector<float>& first = (scheme == AdvectionScheme::SemiLagrange) ? dst : hat_;
+    std::vector<float>& semiLagrangeOut = (scheme == AdvectionScheme::SemiLagrange) ? dst : hat_;
     for (int k = 0; k < nz; ++k)
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
                 const std::size_t idx = index(i, j, k);
-                first[idx] = masked(i, j, k) ? 0.0f : sample(src, trace(pos(i, j, k), dt));
+                semiLagrangeOut[idx] = masked(i, j, k) ? 0.0f : sample(src, trace(pos(i, j, k), dt));
             }
     if (scheme == AdvectionScheme::SemiLagrange) return;
 
@@ -446,7 +421,6 @@ void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>&
         return;
     }
 
-    // BFECC
     for (int k = 0; k < nz; ++k)
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
@@ -471,22 +445,18 @@ void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>&
 void FluidSolver::advect() {
     const Grid3D& g = grid_;
 
-    // pomocni baferi samo kad su potrebni (najveci raspored uzoraka)
     if (cfg_.advection != AdvectionScheme::SemiLagrange) {
         const std::size_t need = std::max(std::max(g.uCount(), g.vCount()), std::max(g.wCount(), g.cellCount()));
         if (hat_.size() < need) hat_.assign(need, 0.0f);
         if (cfg_.advection == AdvectionScheme::BFECC && err_.size() < need) err_.assign(need, 0.0f);
     }
 
-    // Sve se cita iz polja s pocetka koraka (g.u, g.v, g.w, ...), a pise u u2_, v2_, ...
     advectField(g.u, u2_, Stagger::U);
     advectField(g.v, v2_, Stagger::V);
     advectField(g.w, w2_, Stagger::W);
-    // dim (i temperatura u S3) - u cvrstim celijama je 0
     advectField(g.c, c2_, Stagger::Cell);
     if (cfg_.useTemperature) advectField(g.theta, theta2_, Stagger::Cell);
 
-    // nova polja postaju trenutna (zamjena, bez kopiranja)
     grid_.u.swap(u2_);
     grid_.v.swap(v2_);
     grid_.w.swap(w2_);
@@ -494,16 +464,10 @@ void FluidSolver::advect() {
     if (cfg_.useTemperature) grid_.theta.swap(theta2_);
 }
 
-
-// Faza 2 - Sile: uzgon na vertikalnu brzinu w (osa z prema gore), formula (4)
-//   S1, S2, S4 (pojednostavljeno):  fz = b * c
-//   S3 (puni oblik):                fz = -alpha * c + beta * theta, pa hladjenje theta *= (1 - k dt)
-// w-stranica nema vlastitu vrijednost c ni theta, pa se uzima srednja vrijednost dvije
-// celije koje stranica razdvaja. Sile se dodaju samo na stranice izmedju dvije fluidne
-// celije (zidovi i prepreka ostaju 0, kao u projekciji). Uzgon koristi theta s pocetka
-// faze (prije hladjenja), jer tabela faza kaze "uzgon, a zatim hladjenje".
-// Na kraju, ako je cfg.vorticityEps > 0, dodaje se vorticity confinement.
-// ---------------------------------------------------------------------------
+// Uzgon, formula (4), na vertikalnu brzinu w (osa z prema gore):
+//   S1, S2, S4: fz = b c;   S3: fz = -alpha c + beta theta, zatim hladjenje theta *= (1 - k dt).
+// w-stranica lezi izmedju dvije celije i nema svoje c ni theta, pa se uzima njihova srednja
+// vrijednost. Uzgon koristi theta prije hladjenja (redoslijed iz tabele 5).
 void FluidSolver::applyForces() {
     Grid3D& g = grid_;
     const int   n = g.n();
@@ -513,16 +477,16 @@ void FluidSolver::applyForces() {
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
                 if (g.isSolid(i, j, k - 1) || g.isSolid(i, j, k)) continue;
-                const std::size_t lo = g.idxC(i, j, k - 1);
-                const std::size_t hi = g.idxC(i, j, k);
-                const float       cf = 0.5f * (g.c[lo] + g.c[hi]);
+                const std::size_t below = g.idxC(i, j, k - 1);
+                const std::size_t above = g.idxC(i, j, k);
+                const float       smokeOnFace = 0.5f * (g.c[below] + g.c[above]);
                 float             fz;
                 if (cfg_.useTemperature) {
-                    const float tf = 0.5f * (g.theta[lo] + g.theta[hi]);
-                    fz = -cfg_.alpha * cf + cfg_.beta * tf;
+                    const float thetaOnFace = 0.5f * (g.theta[below] + g.theta[above]);
+                    fz = -cfg_.alpha * smokeOnFace + cfg_.beta * thetaOnFace;
                 }
                 else {
-                    fz = cfg_.buoyancyB * cf;
+                    fz = cfg_.buoyancyB * smokeOnFace;
                 }
                 g.w[g.idxW(i, j, k)] += dt * fz;
             }
@@ -535,13 +499,12 @@ void FluidSolver::applyForces() {
     if (cfg_.vorticityEps > 0.0f) applyVorticityConfinement();
 }
 
-
-// Vorticity confinement (Fedkiw, Stam, Jensen 2001)
-//   omega = rot u (u centrima celija), N = grad|omega| / |grad|omega||, f = eps * h * (N x omega)
-// Sila se racuna u centrima celija, pa se na stranicu izmedju dvije fluidne celije dodaje
-// dt * srednja vrijednost f te dvije celije (isto kao uzgon). Derivacije su centralne;
-// uz zid/prepreku se koristi jednostrana razlika.
-// ---------------------------------------------------------------------------
+// Vorticity confinement (Fedkiw, Stam, Jensen 2001, pogl. 3):
+//   omega = rot u,  N = grad|omega| / |grad|omega||,  f = eps h (N x omega)
+// vraca energiju malih vrtloga koju semi-Lagrangeova advekcija numericki prigusi.
+// Sve se racuna u centrima celija (brzina = prosjek dvije stranice); na stranicu izmedju
+// dvije fluidne celije dodaje se dt * prosjek f te dvije celije. Derivacije su centralne,
+// a uz zid ili prepreku jednostrane.
 void FluidSolver::applyVorticityConfinement() {
     Grid3D& g = grid_;
     const int   n = g.n();
@@ -553,7 +516,6 @@ void FluidSolver::applyVorticityConfinement() {
     for (std::vector<float>* b : { &cu_, &cv_, &cw_, &ox_, &oy_, &oz_, &om_ })
         if (b->size() != cells) b->assign(cells, 0.0f);
 
-    // brzina u centrima celija
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
@@ -563,22 +525,20 @@ void FluidSolver::applyVorticityConfinement() {
                 cw_[c] = 0.5f * (g.w[g.idxW(i, j, k)] + g.w[g.idxW(i, j, k + 1)]);
             }
 
-    // derivacija polja f po osi ax u celiji (i,j,k); susjed koji nije fluid se preskace
-    auto diff = [&](const std::vector<float>& f, int i, int j, int k, int ax) -> float {
+    auto diff = [&](const std::vector<float>& f, int i, int j, int k, int axis) -> float {
         int ip = i, jp = j, kp = k, im = i, jm = j, km = k;
-        if (ax == 0) { ++ip; --im; }
-        else if (ax == 1) { ++jp; --jm; }
+        if (axis == 0) { ++ip; --im; }
+        else if (axis == 1) { ++jp; --jm; }
         else { ++kp; --km; }
-        const bool okp = g.isFluid(ip, jp, kp);
-        const bool okm = g.isFluid(im, jm, km);
+        const bool plusIsFluid = g.isFluid(ip, jp, kp);
+        const bool minusIsFluid = g.isFluid(im, jm, km);
         const std::size_t c = g.idxC(i, j, k);
-        const float fp = okp ? f[g.idxC(ip, jp, kp)] : f[c];
-        const float fm = okm ? f[g.idxC(im, jm, km)] : f[c];
-        const int cnt = (okp ? 1 : 0) + (okm ? 1 : 0);
-        return cnt > 0 ? (fp - fm) / (static_cast<float>(cnt) * h) : 0.0f;
+        const float fp = plusIsFluid ? f[g.idxC(ip, jp, kp)] : f[c];
+        const float fm = minusIsFluid ? f[g.idxC(im, jm, km)] : f[c];
+        const int spanCells = (plusIsFluid ? 1 : 0) + (minusIsFluid ? 1 : 0);
+        return spanCells > 0 ? (fp - fm) / (static_cast<float>(spanCells) * h) : 0.0f;
         };
 
-    // vorticitet i njegova velicina
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
@@ -591,7 +551,7 @@ void FluidSolver::applyVorticityConfinement() {
                 om_[c] = std::sqrt(wx * wx + wy * wy + wz * wz);
             }
 
-    // sila f = eps h (N x omega); upisuje se preko cu_, cv_, cw_ (brzine vise ne trebaju)
+    // Brzine u centrima vise ne trebaju, pa se cu_, cv_, cw_ ponovo koriste za silu.
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
@@ -600,6 +560,7 @@ void FluidSolver::applyVorticityConfinement() {
                 const float gx = diff(om_, i, j, k, 0);
                 const float gy = diff(om_, i, j, k, 1);
                 const float gz = diff(om_, i, j, k, 2);
+                // Gdje je grad|omega| = 0, N nije definisan; mali dodatak daje N = 0 umjesto dijeljenja nulom.
                 const float len = std::sqrt(gx * gx + gy * gy + gz * gz) + 1e-20f;
                 const float Nx = gx / len, Ny = gy / len, Nz = gz / len;
                 cu_[c] = eps * h * (Ny * oz_[c] - Nz * oy_[c]);
@@ -607,7 +568,6 @@ void FluidSolver::applyVorticityConfinement() {
                 cw_[c] = eps * h * (Nx * oy_[c] - Ny * ox_[c]);
             }
 
-    // na stranice izmedju dvije fluidne celije
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 1; i < n; ++i)
@@ -625,11 +585,6 @@ void FluidSolver::applyVorticityConfinement() {
                     g.w[g.idxW(i, j, k)] += dt * 0.5f * (cw_[g.idxC(i, j, k - 1)] + cw_[g.idxC(i, j, k)]);
 }
 
-
-// Faza 7 - Dijagnostika (spec. tabela 5, 2.9 i poglavlje 7)
-// Najveca brzina, CFL, divergencija poslije projekcije, ukupna kolicina dima,
-// raspon c i provjera nevazecih vrijednosti (NaN/Inf) u svim poljima.
-// ---------------------------------------------------------------------------
 const char* phaseName(Phase p) {
     switch (p) {
     case Phase::Source:      return "Izvor";
@@ -652,7 +607,6 @@ Diagnostics FluidSolver::computeDiagnostics() {
 
     std::size_t invalid = 0;
 
-    // najveca brzina (komponente na stranicama); nevazece vrijednosti se samo broje
     double maxSpeed = 0.0;
     auto scanVelocity = [&](const std::vector<float>& f) {
         for (float x : f) {
@@ -672,7 +626,6 @@ Diagnostics FluidSolver::computeDiagnostics() {
     countInvalid(g.p);
     countInvalid(g.theta);
 
-    // dim: suma (double), min i max
     double sum = 0.0, cMin = 0.0, cMax = 0.0;
     bool   first = true;
     for (float x : g.c) {

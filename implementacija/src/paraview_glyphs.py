@@ -23,7 +23,6 @@ import os
 
 from paraview.simple import *
 
-# ----------------------------- podesavanja -----------------------------------
 try:
     _HERE = os.path.dirname(os.path.abspath(__file__))
 except NameError:
@@ -36,7 +35,6 @@ RESOLUTION = [1280, 1280]
 CACHE_ANIMATION = True
 CACHE_LIMIT_MB = 2048
 
-# --- strelice ---
 GLYPH_STRIDE = 1            # crtaj svaku N-tu tacku (povecaj ako je previse strelica, npr. 2 ili 3)
 ARROW_SIZE = 0.06           # velicina strelice (kutija je 1x1x1)
 SCALE_BY_SPEED = False      # True: duzina strelice proporcionalna brzini
@@ -44,10 +42,8 @@ C_MIN = 0.02                # crtaj strelice samo gdje je dim c >= C_MIN (None =
 COLOR_BY_SPEED = True       # True: boja po brzini; False: sve crvene
 VEL_RANGE = None            # npr. [0.0, 2.0] za fiksan raspon boja; None = prati podatke kroz vrijeme
 
-# --- presjek (slice) ---
 SLICE_NORMAL = [0.0, 1.0, 0.0]
 SLICE_ORIGIN = [0.5, 0.5, 0.5]
-# -----------------------------------------------------------------------------
 
 
 def open_source(src):
@@ -124,7 +120,7 @@ select_cell_arrays(reader, ["c", "velocity"])
 _tv = getattr(reader, "TimestepValues", None)
 times = [_tv] if isinstance(_tv, (int, float)) else list(_tv or [])
 
-# --- staticni dio (prepreka, okvir): citac zakucan na prvi korak ---
+# Staticni dio (prepreka, okvir): citac zakucan na prvi korak
 static_reader = OpenDataFile(first)
 RenameSource("fluid_staticno", static_reader)
 select_cell_arrays(static_reader, ["solid"])
@@ -139,7 +135,6 @@ pts = cell_point_data(reader, "pts")              # polja su po celijama; glyph 
 if MODE not in ("glyph", "slice", "both"):
     raise RuntimeError('MODE mora biti "glyph", "slice" ili "both"')
 
-# ----------------------------- presjek dima ----------------------------------
 if MODE in ("slice", "both"):
     sl = Slice(registrationName="presjek", Input=pts)
     sl.SliceType = "Plane"
@@ -154,7 +149,6 @@ if MODE in ("slice", "both"):
     set_preset(c_lut, ["Turbo", "Jet", "Rainbow Uniform"])
     sl_disp.SetScalarBarVisibility(view, True)
 
-# ----------------------------- strelice brzine -------------------------------
 if MODE in ("glyph", "both"):
     glyph_in = pts
     if C_MIN is not None:
@@ -195,7 +189,6 @@ if MODE in ("glyph", "both"):
         gl_disp.DiffuseColor = [0.8, 0.05, 0.1]
         gl_disp.AmbientColor = [0.8, 0.05, 0.1]
 
-# ----------------------------- prepreka i okvir ------------------------------
 if has_solid:
     obstacle = Contour(registrationName="prepreka", Input=cell_point_data(static, "pts_staticno"))
     obstacle.ContourBy = ["POINTS", "solid"]
@@ -211,7 +204,6 @@ box_disp = Show(box, view)
 box_disp.DiffuseColor = [0.6, 0.65, 0.8]
 box_disp.AmbientColor = [0.6, 0.65, 0.8]
 
-# ----------------------------- pogled ----------------------------------------
 view.OrientationAxesVisibility = 0
 view.CameraPosition = [1.9, -1.9, 0.9]
 view.CameraFocalPoint = [0.5, 0.5, 0.45]
@@ -235,7 +227,6 @@ for prop, value in (("Background", [0.04, 0.05, 0.09]), ("Background2", [0.20, 0
     except Exception:
         pass
 
-# ----------------------------- animacija -------------------------------------
 scene = GetAnimationScene()
 scene.UpdateAnimationUsingDataTimeSteps()          # "Snap To TimeSteps"
 scene.GoToLast()                                   # prikazi zadnji korak; Play pusta od pocetka

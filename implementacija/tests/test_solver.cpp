@@ -25,7 +25,6 @@
 namespace {
     constexpr double kPi = 3.14159265358979323846;
 
-    // Popuni sve brzine slucajnim vrijednostima u [-1, 1].
     void fillRandomVelocity(Grid3D& g, unsigned seed = 42) {
         std::mt19937 rng(seed);
         std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
@@ -60,13 +59,12 @@ namespace {
                 }
     }
 
-    // Najveca |d| po fluidnim celijama za trenutno polje brzina (granice se NE primjenjuju).
+    // Granice se namjerno ne primjenjuju: mjeri se divergencija tacno onakvog polja kakvo jeste.
     double maxDivNow(FluidSolver& s) {
         s.computeDivergence();
         return s.maxAbsDivergence();
     }
 
-    // Srednja vrijednost pritiska po fluidnim celijama.
     double meanFluidPressure(const Grid3D& g) {
         double sum = 0.0;
         std::size_t cnt = 0;
@@ -75,10 +73,6 @@ namespace {
         return cnt ? sum / static_cast<double>(cnt) : 0.0;
     }
 }  // namespace
-
-// ===========================================================================
-// Faza 1 - 3D MAC mreza
-// ===========================================================================
 
 TEST(Grid3D, CellSizeIsOneOverN) {
     Grid3D g(32);
@@ -187,10 +181,6 @@ TEST(Grid3D, ClearFieldsKeepsMask) {
     for (float x : g.c) EXPECT_EQ(x, 0.0f);
     EXPECT_EQ(g.solidCount(), 1u);
 }
-
-// ===========================================================================
-// Faza 2 - Scenariji i pocetni uslovi
-// ===========================================================================
 
 TEST(SimConfig, ParseScenario) {
     EXPECT_EQ(parseScenario("S2"), ScenarioId::S2);
@@ -341,10 +331,6 @@ TEST(InitialConditions, ResetRestoresInitialState) {
     for (float x : s.grid().c) ASSERT_EQ(x, 0.0f);
 }
 
-// ===========================================================================
-// Faza 3 - Granice i divergencija
-// ===========================================================================
-
 // Zidovi kutije: normalna brzina tacno 0, unutrasnje stranice netaknute.
 TEST(Boundaries, WallNormalVelocityIsZero) {
     const int   n = 8;
@@ -471,7 +457,7 @@ TEST(Divergence, SolidCellsHaveZeroDivergence) {
         if (g.solid[idx]) EXPECT_EQ(s.divergence()[idx], 0.0f);
 }
 
-// T1 (djelimicno - samo implementirane faze): S0 ostaje tacno nula.
+// T1: S0 ostaje tacno nula 100 koraka.
 TEST(Step, S0StaysAtRest) {
     FluidSolver s(makeScenario(ScenarioId::S0, 16));
     for (int i = 0; i < 100; ++i) s.step();
@@ -481,10 +467,6 @@ TEST(Step, S0StaysAtRest) {
     EXPECT_EQ(s.maxAbsDivergence(), 0.0);
 }
 
-
-// ===========================================================================
-// Faza 4 - Pritisak (Jacobi) i projekcija
-// ===========================================================================
 
 // Nema divergencije -> pritisak ostaje nula (i S1 i S2).
 TEST(Pressure, ZeroDivergenceGivesZeroPressure) {
@@ -755,7 +737,7 @@ TEST(Step, FixedKReducesDivergence) {
     EXPECT_LT(maxDivNow(s), before);
 }
 
-// T4 (za implementirane faze): S1 i S2, svaki korak, zidovi i prepreka tacno 0.
+// T4: S1 i S2, svaki korak, zidovi i prepreka tacno 0.
 TEST(Step, T4_WallsAndObstacleStayZeroEveryStep) {
     for (ScenarioId id : {ScenarioId::S1, ScenarioId::S2}) {
         const int   n = 16;
@@ -782,12 +764,8 @@ TEST(Step, T4_WallsAndObstacleStayZeroEveryStep) {
 }
 
 
-// ===========================================================================
-// Faza 1 - Advekcija (semi-Lagrange + trilinearna interpolacija)
-// ===========================================================================
-
 namespace {
-    // Popuni polje f linearnom funkcijom a*x + b*y + c*z na pozicijama uzoraka.
+    // a*x + b*y + c*z na pozicijama uzoraka datog rasporeda.
     void fillLinear(const Grid3D& g, std::vector<float>& f, Stagger where, float a, float b, float c) {
         const int n = g.n();
         const int nx = n + (where == Stagger::U), ny = n + (where == Stagger::V), nz = n + (where == Stagger::W);
@@ -1170,12 +1148,8 @@ TEST(Step, FullStepWithAdvectionStaysBounded) {
 }
 
 
-// ===========================================================================
-// Faza 2 - Sile (uzgon i hladjenje)
-// ===========================================================================
-
 namespace {
-    // Tezina dima po visini: srednja z-koordinata ponderisana sa c (0 ako nema dima).
+    // Srednja z-koordinata ponderisana sa c; 0 ako nema dima.
     double smokeCentroidZ(const Grid3D& g) {
         const int n = g.n();
         double sum = 0.0, wz = 0.0;
@@ -1524,10 +1498,6 @@ TEST(Step, FullSimulationStaysValid) {
 }
 
 
-// ===========================================================================
-// Faza 7 - Dijagnostika i mjerenje vremena po fazama
-// ===========================================================================
-
 // Mirovanje: sve statistike su nula, nema nevazecih vrijednosti.
 TEST(Diagnostics, RestingStateIsAllZero) {
     FluidSolver s(makeScenario(ScenarioId::S0, 16));
@@ -1793,7 +1763,6 @@ TEST(Diagnostics, ResetClearsEverything) {
     EXPECT_EQ(s.stepCount(), 0);
 }
 
-// ---- mjerenje vremena po fazama -------------------------------------------
 
 TEST(PhaseTiming, PhaseNamesAreDistinctAndNonEmpty) {
     std::set<std::string> names;
@@ -1872,10 +1841,6 @@ TEST(PhaseTiming, DiagnosticsDoNotChangeSimulationResult) {
     EXPECT_EQ(a.grid().p, b.grid().p);
 }
 
-
-// ===========================================================================
-// VTK izvoz (.vti za ParaView)
-// ===========================================================================
 
 namespace {
     namespace fs = std::filesystem;
@@ -2195,10 +2160,6 @@ TEST(VTKExport, ExportDoesNotModifyGrid) {
     EXPECT_EQ(s.grid().solid, g0.solid);
 }
 
-
-// ===========================================================================
-// Binarni .vti izvoz (appended raw, opciono zlib) i serija sa .pvd
-// ===========================================================================
 
 namespace {
     // Dekodira jedan niz iz binarnog .vti koji pise VTKExporter::write (header_type UInt64).

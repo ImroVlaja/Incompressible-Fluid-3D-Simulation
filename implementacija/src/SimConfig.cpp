@@ -31,28 +31,28 @@ ScenarioId parseScenario(const std::string& s) {
     throw std::invalid_argument("Nepoznat scenarij: " + s);
 }
 
+// Parametri iz spec. 4.3.
 SimConfig makeScenario(ScenarioId id, int n) {
     SimConfig cfg;
     cfg.id   = id;
     cfg.name = scenarioName(id);
     cfg.n    = n;
 
-    // Izvor dima pri dnu (S1, S2, S3)
     const Sphere smokeSource{0.5, 0.5, 0.15, 0.08};
 
     switch (id) {
-        case ScenarioId::S0:  // mirovanje: nema izvora ni sila
+        case ScenarioId::S0:
             cfg.rho = kRhoAir;
             break;
 
-        case ScenarioId::S1:  // osnovni dim
+        case ScenarioId::S1:
             cfg.rho       = kRhoAir;
             cfg.buoyancyB = 2.0f;
             cfg.hasSource = true;
             cfg.source    = smokeSource;
             break;
 
-        case ScenarioId::S2:  // dim i prepreka
+        case ScenarioId::S2:
             cfg.rho         = kRhoAir;
             cfg.buoyancyB   = 2.0f;
             cfg.hasSource   = true;
@@ -61,17 +61,19 @@ SimConfig makeScenario(ScenarioId id, int n) {
             cfg.obstacle    = Sphere{0.5, 0.5, 0.55, 0.12};
             break;
 
-        case ScenarioId::S3:  // topli zrak (prosirenje)
+        case ScenarioId::S3:
             cfg.rho            = kRhoAir;
             cfg.useTemperature = true;
             cfg.alpha          = 0.3f;
             cfg.beta           = 3.0f;
-            cfg.coolingK       = 2.5f; //testiranje pada temperature prije je bila 0.5 bog visine je povecana
+            // Specifikacija trazi 0.5 1/s; 2.5 je privremeno podesavanje za vizualizaciju.
+            cfg.coolingK       = 2.5f;
             cfg.hasSource      = true;
             cfg.source         = smokeSource;
             break;
 
-        case ScenarioId::S4:  // boja u vodi - zrcalna slika S1 (gore-dolje)
+        // Zrcalna slika S1 gore-dolje (test T5): izvor na 1 - 0.15 m i suprotan predznak uzgona.
+        case ScenarioId::S4:
             cfg.rho       = kRhoWater;
             cfg.buoyancyB = -2.0f;
             cfg.hasSource = true;

@@ -25,7 +25,9 @@ namespace {
         ~TextBuffer() { flush(); }
 
         void text(const char* s) { buf_ += s; maybeFlush(); }
-        void number(float x) {  // %.6g je dovoljno za float; nevazece vrijednosti -> 0
+        // %.6g gubi preciznost (za tacan float treba 9 cifara), ali ASCII format je za citanje
+        // okom; tacne vrijednosti daje binarni izvoz. ParaView ne cita "nan"/"inf", pa ide 0.
+        void number(float x) {
             char tmp[32];
             std::snprintf(tmp, sizeof tmp, "%.6g", std::isfinite(x) ? static_cast<double>(x) : 0.0);
             buf_ += tmp;
@@ -88,7 +90,6 @@ namespace {
         return !ec;
     }
 
-    // Zaglavlje <VTKFile><ImageData><Piece><CellData ...> zajednicko za oba kodiranja.
     std::string imageHeader(const Grid3D& grid, const ExportFields& f, const char* fileAttrs) {
         const int    n = grid.n();
         const double h = static_cast<double>(grid.h());
@@ -96,7 +97,7 @@ namespace {
         std::string s = "<?xml version=\"1.0\"?>\n";
         std::snprintf(line, sizeof line, "<VTKFile type=\"ImageData\" %s>\n", fileAttrs);
         s += line;
-        // N celija po osi = N + 1 tacaka mreze: extent 0..N; razmak izmedju tacaka je h
+        // Polja su CellData: N celija po osi znaci N + 1 tacaka, pa je extent 0..N.
         std::snprintf(line, sizeof line,
             "  <ImageData WholeExtent=\"0 %d 0 %d 0 %d\" Origin=\"0 0 0\" Spacing=\"%.9g %.9g %.9g\">\n", n, n, n, h,
             h, h);
@@ -119,7 +120,6 @@ namespace {
         return first == 1;
     }
 
-    // Zamijeni NaN/Inf nulom (u mjestu).
     void sanitize(std::vector<float>& v) {
         for (float& x : v)
             if (!std::isfinite(x)) x = 0.0f;
@@ -134,10 +134,6 @@ namespace {
     constexpr std::size_t kZlibBlock = 32768;  // isto kao podrazumijevani BlockSize u vtkXMLWriter
 
 }  // namespace
-
-// ---------------------------------------------------------------------------
-// ExportFields
-// ---------------------------------------------------------------------------
 
 bool ExportFields::parse(const std::string& list, ExportFields& out) {
     ExportFields f;
@@ -171,10 +167,6 @@ std::string ExportFields::str() const {
     add(solid, "solid");
     return s;
 }
-
-// ---------------------------------------------------------------------------
-// VTKExporter
-// ---------------------------------------------------------------------------
 
 bool VTKExporter::zlibAvailable() {
 #if FLUID_HAVE_ZLIB
@@ -245,19 +237,19 @@ bool VTKExporter::writeAscii(const Grid3D& grid, const std::string& path, const 
 }
 
 bool VTKExporter::writeBinary(const Grid3D& grid, const std::string& path, const VtiWriteOptions& opt) {
-    if (!littleEndian()) return false;  // zaglavlje kaze LittleEndian; mreza na big-endian nije podrzana
+    if (!littleEndian()) return false;  // zaglavlje deklarise LittleEndian, a nizovi se pisu direktno iz memorije
 #if !FLUID_HAVE_ZLIB
     if (opt.encoding == VtkEncoding::Zlib) return false;
 #endif
     const ExportFields& f = opt.fields;
 
-    // --- nizovi za upis (pokazivaci na postojece podatke; kopija samo kad mora) ---------
+    // Pokazivaci na postojece podatke; kopija samo kad se NaN/Inf moraju zamijeniti nulom.
     struct Array { const char* name; const char* type; int comps; const void* data; std::size_t bytes; };
     Array arrays[3];
     int   count = 0;
     if (f.c) {
         const std::vector<float>* src = &grid.c;
-        if (!allFinite(grid.c)) {  // rijedak slucaj: kopija samo tada
+        if (!allFinite(grid.c)) {
             cleanC_ = grid.c;
             sanitize(cleanC_);
             src = &cleanC_;
@@ -269,10 +261,11 @@ bool VTKExporter::writeBinary(const Grid3D& grid, const std::string& path, const
         sanitize(velocity_);
         arrays[count++] = {"velocity", "Float32", 3, velocity_.data(), velocity_.size() * sizeof(float)};
     }
-    if (f.solid)  // maska je vec 0/1 (setSolid)
+    if (f.solid)
         arrays[count++] = {"solid", "UInt8", 1, grid.solid.data(), grid.solid.size()};
 
-    // --- kompresija (vtkZLibDataCompressor format): [nblok, velBloka, zadnjiBlok, c_1..c_n] + blokovi
+    // Format vtkZLibDataCompressor: zaglavlje [broj blokova, velicina bloka, velicina zadnjeg bloka,
+    // kompresovane velicine blokova], pa kompresovani blokovi.
     const bool zlib = opt.encoding == VtkEncoding::Zlib;
     if (packed_.size() < 3) packed_.resize(3);
 #if FLUID_HAVE_ZLIB
@@ -304,7 +297,6 @@ bool VTKExporter::writeBinary(const Grid3D& grid, const std::string& path, const
     }
 #endif
 
-    // --- XML zaglavlje sa offsetima u appended dijelu ---------------------------------
     std::string xml = imageHeader(grid, f,
         zlib ? "version=\"1.0\" byte_order=\"LittleEndian\" header_type=\"UInt64\" compressor=\"vtkZLibDataCompressor\""
              : "version=\"1.0\" byte_order=\"LittleEndian\" header_type=\"UInt64\"");
@@ -320,7 +312,6 @@ bool VTKExporter::writeBinary(const Grid3D& grid, const std::string& path, const
     xml += kImageFooter;
     xml += "  <AppendedData encoding=\"raw\">\n   _";
 
-    // --- upis: zaglavlje, pa nizovi direktno iz memorije (bez medjukopije) --------------
     std::FILE* fp = std::fopen(path.c_str(), "wb");
     if (!fp) return false;
     bool ok = std::fwrite(xml.data(), 1, xml.size(), fp) == xml.size();
@@ -339,10 +330,6 @@ bool VTKExporter::writeBinary(const Grid3D& grid, const std::string& path, const
     if (ok) lastBytes_ = xml.size() + offset + (sizeof kTail - 1);
     return ok;
 }
-
-// ---------------------------------------------------------------------------
-// VtiSeriesWriter
-// ---------------------------------------------------------------------------
 
 VtiSeriesWriter::VtiSeriesWriter(std::string dir, std::string scenario, int n, VtiWriteOptions opt)
     : dir_(std::move(dir)), scenario_(std::move(scenario)), n_(n), opt_(opt) {}
