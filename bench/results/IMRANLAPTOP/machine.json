@@ -1,0 +1,98 @@
+{
+  "2026-11-10_quick.csv": {
+    "pocetak": "2026-11-10T09:53:32",
+    "program": {
+      "masina": "IMRANLAPTOP",
+      "cpu": "AMD Ryzen 5 5600H with Radeon Graphics",
+      "jezgra_fizicka": "6",
+      "jezgra_logicka": "12",
+      "ram_gb": "31.4",
+      "gpu": "AMD Radeon(TM) Graphics | NVIDIA GeForce RTX 3060 Laptop GPU",
+      "os": "Windows 10.0.26200",
+      "kompajler": "MSVC 194435226",
+      "flagovi": "/DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG",
+      "build_tip": "Release",
+      "git_commit": "4f964e32073d",
+      "git_izmijenjeno": "1",
+      "implementacije": "serial"
+    },
+    "napajanje": {
+      "on_battery": false,
+      "plan": "Balanced",
+      "has_battery": true,
+      "battery_percent": 100
+    },
+    "python": "3.12.10",
+    "omp_env": {
+      "OMP_PROC_BIND": "close",
+      "OMP_PLACES": "cores"
+    },
+    "koraci": 20,
+    "zagrijavanje": 2,
+    "quick": true
+  },
+  "2026-11-10_quick_2.csv": {
+    "pocetak": "2026-11-10T09:55:36",
+    "program": {
+      "masina": "IMRANLAPTOP",
+      "cpu": "AMD Ryzen 5 5600H with Radeon Graphics",
+      "jezgra_fizicka": "6",
+      "jezgra_logicka": "12",
+      "ram_gb": "31.4",
+      "gpu": "AMD Radeon(TM) Graphics | NVIDIA GeForce RTX 3060 Laptop GPU",
+      "os": "Windows 10.0.26200",
+      "kompajler": "MSVC 194435226",
+      "flagovi": "/DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG",
+      "build_tip": "Release",
+      "git_commit": "4f964e32073d",
+      "git_izmijenjeno": "1",
+      "implementacije": "serial"
+    },
+    "napajanje": {
+      "on_battery": false,
+      "plan": "Balanced",
+      "has_battery": true,
+      "battery_percent": 100
+    },
+    "python": "3.12.10",
+    "omp_env": {
+      "OMP_PROC_BIND": "close",
+      "OMP_PLACES": "cores"
+    },
+    "koraci": 20,
+    "zagrijavanje": 2,
+    "quick": true
+  },
+  "2026-11-10.csv": {
+    "pocetak": "2026-11-10T09:55:57",
+    "program": {
+      "masina": "IMRANLAPTOP",
+      "cpu": "AMD Ryzen 5 5600H with Radeon Graphics",
+      "jezgra_fizicka": "6",
+      "jezgra_logicka": "12",
+      "ram_gb": "31.4",
+      "gpu": "AMD Radeon(TM) Graphics | NVIDIA GeForce RTX 3060 Laptop GPU",
+      "os": "Windows 10.0.26200",
+      "kompajler": "MSVC 194435226",
+      "flagovi": "/DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG",
+      "build_tip": "Release",
+      "git_commit": "4f964e32073d",
+      "git_izmijenjeno": "1",
+      "implementacije": "serial"
+    },
+    "napajanje": {
+      "on_battery": false,
+      "plan": "Balanced",
+      "has_battery": true,
+      "battery_percent": 100
+    },
+    "python": "3.12.10",
+    "omp_env": {
+      "OMP_PROC_BIND": "close",
+      "OMP_PLACES": "cores"
+    },
+    "koraci": 200,
+    "zagrijavanje": 10,
+    "quick": false
+  }
+}
