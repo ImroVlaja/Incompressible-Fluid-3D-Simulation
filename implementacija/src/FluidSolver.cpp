@@ -4,8 +4,10 @@
 #include <cmath>
 
 #include "HashNoise.h"
+#include "MeshVoxelizer.h"
 
 FluidSolver::FluidSolver(const SimConfig& cfg) : cfg_(cfg), grid_(cfg.n) {
+    if (cfg_.hasMesh) mesh_ = buildPlacedMesh(cfg_.mesh);   // baca izuzetak ako mreza nije valjana
     div_.assign(grid_.cellCount(), 0.0f);
     pNew_.assign(grid_.cellCount(), 0.0f);
     u2_.assign(grid_.uCount(), 0.0f);
@@ -55,7 +57,38 @@ void FluidSolver::step() {
 }
 
 // Spec. 2.9: celija je cvrsta ako joj je centar unutar kugle.
+// Faktor 1 / sum(a) za Jacobijevu iteraciju sa djelimicnim stranicama; 0 za cvrste celije i fluidne celije
+// bez ijedne otvorene stranice (nemaju jednacinu pritiska).
+void FluidSolver::buildInvDiag() {
+    invDiag_.clear();
+    if (!grid_.hasFractions()) return;
+    const Grid3D& g = grid_;
+    const int     n = g.n();
+    invDiag_.assign(g.cellCount(), 0.0f);
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const std::size_t idx = g.idxC(i, j, k);
+                if (g.solid[idx]) continue;
+                const float sum = g.au[g.idxU(i, j, k)] + g.au[g.idxU(i + 1, j, k)] + g.av[g.idxV(i, j, k)] +
+                    g.av[g.idxV(i, j + 1, k)] + g.aw[g.idxW(i, j, k)] + g.aw[g.idxW(i, j, k + 1)];
+                invDiag_[idx] = sum > 0.0f ? 1.0f / sum : 0.0f;
+            }
+}
+
 void FluidSolver::buildObstacleMask() {
+    // Mreza se pretvara u masku/udjele samo jednom: clearFields() ih ne dira, pa reset() (npr. poslije
+    // zagrijavanja) ne mora ponovo uzorkovati povrs.
+    if (cfg_.hasMesh) {
+        if (!maskBuilt_) {
+            meshStats_ = voxelizeMesh(mesh_, grid_, cfg_.mesh);
+            maskBuilt_ = true;
+            buildInvDiag();
+        }
+        return;
+    }
+    grid_.clearFractions();
+    invDiag_.clear();
     std::fill(grid_.solid.begin(), grid_.solid.end(), std::uint8_t{ 0 });
     if (!cfg_.hasObstacle) return;
 
@@ -84,13 +117,13 @@ void FluidSolver::buildSourceCells() {
         auto weight = [&](double x, double y, double z) {
             const double dx = x - gs.cx, dy = y - gs.cy, dz = z - gs.cz;
             return std::exp(-(dx * dx + dy * dy + dz * dz) / (static_cast<double>(gs.sigma) * gs.sigma));
-        };
+            };
         for (int k = 0; k < n; ++k)
             for (int j = 0; j < n; ++j)
                 for (int i = 0; i < n; ++i) {
                     const double g = weight((i + 0.5) * h, (j + 0.5) * h, (k + 0.5) * h);
                     if (g >= kMinWeight && grid_.isFluid(i, j, k)) {
-                        gaussianCells_.push_back({grid_.idxC(i, j, k), i, j, k, static_cast<float>(g)});
+                        gaussianCells_.push_back({ grid_.idxC(i, j, k), i, j, k, static_cast<float>(g) });
                         sourceCells_.push_back(grid_.idxC(i, j, k));
                     }
                 }
@@ -98,8 +131,8 @@ void FluidSolver::buildSourceCells() {
             for (int j = 0; j < n; ++j)
                 for (int i = 0; i < n; ++i) {
                     const double g = weight((i + 0.5) * h, (j + 0.5) * h, k * h);
-                    if (g >= kMinWeight && grid_.isFluid(i, j, k - 1) && grid_.isFluid(i, j, k))
-                        gaussianFacesW_.push_back({grid_.idxW(i, j, k), i, j, k, static_cast<float>(g)});
+                    if (g >= kMinWeight && !grid_.blockedW(i, j, k))
+                        gaussianFacesW_.push_back({ grid_.idxW(i, j, k), i, j, k, static_cast<float>(g) });
                 }
         return;
     }
@@ -165,17 +198,17 @@ void FluidSolver::applyBoundaries() {
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i <= n; ++i)
-                if (g.isSolid(i - 1, j, k) || g.isSolid(i, j, k)) g.u[g.idxU(i, j, k)] = 0.0f;
+                if (g.blockedU(i, j, k)) g.u[g.idxU(i, j, k)] = 0.0f;
 
     for (int k = 0; k < n; ++k)
         for (int j = 0; j <= n; ++j)
             for (int i = 0; i < n; ++i)
-                if (g.isSolid(i, j - 1, k) || g.isSolid(i, j, k)) g.v[g.idxV(i, j, k)] = 0.0f;
+                if (g.blockedV(i, j, k)) g.v[g.idxV(i, j, k)] = 0.0f;
 
     for (int k = 0; k <= n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i)
-                if (g.isSolid(i, j, k - 1) || g.isSolid(i, j, k)) g.w[g.idxW(i, j, k)] = 0.0f;
+                if (g.blockedW(i, j, k)) g.w[g.idxW(i, j, k)] = 0.0f;
 }
 
 // Formula (7): d = [(u_{i+1} - u_i) + (v_{j+1} - v_j) + (w_{k+1} - w_k)] / h.
@@ -184,6 +217,27 @@ void FluidSolver::computeDivergence() {
     const Grid3D& g = grid_;
     const int     n = g.n();
     const float   invH = 1.0f / g.h();
+
+    // Djelimicne stranice: d = sum(a * u po stranicama) / h, tj. tok kroz otvorenu povrsinu.
+    if (g.hasFractions()) {
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const std::size_t idx = g.idxC(i, j, k);
+                    if (g.solid[idx]) {
+                        div_[idx] = 0.0f;
+                        continue;
+                    }
+                    const std::size_t ul = g.idxU(i, j, k), ur = g.idxU(i + 1, j, k);
+                    const std::size_t vl = g.idxV(i, j, k), vr = g.idxV(i, j + 1, k);
+                    const std::size_t wl = g.idxW(i, j, k), wr = g.idxW(i, j, k + 1);
+                    const float du = g.au[ur] * g.u[ur] - g.au[ul] * g.u[ul];
+                    const float dv = g.av[vr] * g.v[vr] - g.av[vl] * g.v[vl];
+                    const float dw = g.aw[wr] * g.w[wr] - g.aw[wl] * g.w[wl];
+                    div_[idx] = (du + dv + dw) * invH;
+                }
+        return;
+    }
 
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
@@ -211,6 +265,10 @@ double FluidSolver::maxAbsDivergence() const {
 // Brojanjem samo fluidnih susjeda u n je ugradjen uslov da kroz zid nema protoka
 // (Bridson 2007, pogl. 4).
 void FluidSolver::jacobiIteration() {
+    if (grid_.hasFractions()) {
+        jacobiIterationFractions();
+        return;
+    }
     const Grid3D& g = grid_;
     const int     n = g.n();
     const float   h = g.h();
@@ -236,6 +294,51 @@ void FluidSolver::jacobiIteration() {
                 // Fluidna celija potpuno okruzena cvrstim nema jednacinu pritiska.
                 pNew_[idx] = cnt > 0 ? (sum - coef * div_[idx]) / static_cast<float>(cnt) : 0.0f;
             }
+    grid_.p.swap(pNew_);
+}
+
+// Isto kao jacobiIteration(), ali sa udjelima otvorenosti stranica (djelimicne stranice, Batty i dr. 2007):
+//   sum_f a_f (p_f - p) = (rho h^2 / dt) d,   d = sum(a u po stranicama) / h
+//   p_novo = [sum a_f p_f - (rho h^2 / dt) d] / sum a_f
+// Za a iz {0, 1} to je tacno formula (8) sa brojanjem fluidnih susjeda. Stranica sa a > 0 uvijek ima
+// fluidnog susjeda unutar kutije (zidovi i cvrste celije imaju a = 0), pa pristup pOld[idx +- 1] je siguran.
+void FluidSolver::jacobiIterationFractions() {
+    const Grid3D& g = grid_;
+    const int     n = g.n();
+    const float   h = g.h();
+    const float   coef = cfg_.rho * h * h / cfg_.dt;
+    const float* pOld = g.p.data();
+    const float* au = g.au.data();
+    const float* av = g.av.data();
+    const float* aw = g.aw.data();
+    const float* invDiag = invDiag_.data();
+    const float* div = div_.data();
+    float* pNew = pNew_.data();
+    const std::size_t nn = static_cast<std::size_t>(n) * n;
+    const std::size_t sn = static_cast<std::size_t>(n);
+
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j) {
+            const std::size_t row = sn * (static_cast<std::size_t>(j) + sn * k);                          // idxC(0,j,k)
+            const std::size_t uRow = (sn + 1) * (static_cast<std::size_t>(j) + sn * k);                   // idxU(0,j,k)
+            const std::size_t vRow = sn * (static_cast<std::size_t>(j) + (sn + 1) * static_cast<std::size_t>(k));  // idxV(0,j,k)
+            for (int i = 0; i < n; ++i) {
+                const std::size_t idx = row + i;
+                const float       id = invDiag[idx];
+                if (id == 0.0f) {
+                    pNew[idx] = 0.0f;
+                    continue;
+                }
+                float sum = 0.0f, a;
+                a = au[uRow + i];          if (a > 0.0f) sum += a * pOld[idx - 1];
+                a = au[uRow + i + 1];      if (a > 0.0f) sum += a * pOld[idx + 1];
+                a = av[vRow + i];          if (a > 0.0f) sum += a * pOld[idx - sn];
+                a = av[vRow + i + sn];     if (a > 0.0f) sum += a * pOld[idx + sn];
+                a = aw[idx];               if (a > 0.0f) sum += a * pOld[idx - nn];
+                a = aw[idx + nn];          if (a > 0.0f) sum += a * pOld[idx + nn];
+                pNew[idx] = (sum - coef * div[idx]) * id;
+            }
+        }
     grid_.p.swap(pNew_);
 }
 
@@ -284,6 +387,28 @@ double FluidSolver::pressureResidual() const {
     const double  rhsScale = static_cast<double>(cfg_.rho) / static_cast<double>(cfg_.dt);
 
     double acc = 0.0;
+    if (g.hasFractions()) {
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const std::size_t idx = g.idxC(i, j, k);
+                    if (g.solid[idx]) continue;
+                    const double pc = g.p[idx];
+                    double       lap = 0.0;
+                    auto         add = [&](float a, std::size_t nb) {
+                        if (a > 0.0f) lap += static_cast<double>(a) * (static_cast<double>(g.p[nb]) - pc);
+                        };
+                    add(g.au[g.idxU(i, j, k)], idx - 1);
+                    add(g.au[g.idxU(i + 1, j, k)], idx + 1);
+                    add(g.av[g.idxV(i, j, k)], idx - n);
+                    add(g.av[g.idxV(i, j + 1, k)], idx + n);
+                    add(g.aw[g.idxW(i, j, k)], idx - static_cast<std::size_t>(n) * n);
+                    add(g.aw[g.idxW(i, j, k + 1)], idx + static_cast<std::size_t>(n) * n);
+                    const double r = rhsScale * static_cast<double>(div_[idx]) - lap / (h * h);
+                    acc += r * r;
+                }
+        return std::sqrt(acc);
+    }
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
@@ -314,19 +439,19 @@ void FluidSolver::projectVelocity() {
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 1; i < n; ++i)
-                if (g.isFluid(i - 1, j, k) && g.isFluid(i, j, k))
+                if (!g.blockedU(i, j, k))
                     g.u[g.idxU(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i - 1, j, k)]);
 
     for (int k = 0; k < n; ++k)
         for (int j = 1; j < n; ++j)
             for (int i = 0; i < n; ++i)
-                if (g.isFluid(i, j - 1, k) && g.isFluid(i, j, k))
+                if (!g.blockedV(i, j, k))
                     g.v[g.idxV(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i, j - 1, k)]);
 
     for (int k = 1; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i)
-                if (g.isFluid(i, j, k - 1) && g.isFluid(i, j, k))
+                if (!g.blockedW(i, j, k))
                     g.w[g.idxW(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i, j, k - 1)]);
 
     applyBoundaries();
@@ -426,7 +551,7 @@ Vec3 FluidSolver::trace(Vec3 x, float signedDt) const {
 // korekcija greske inace pravi nove ekstreme i nestabilnost (Selle i dr. 2008).
 // Uzorci na cvrstim celijama i stranicama uz njih su 0.
 void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where,
-                              AdvectionScheme scheme) {
+    AdvectionScheme scheme) {
     const Grid3D& g = grid_;
     const int     n = g.n();
     const float   h = g.h();
@@ -450,9 +575,9 @@ void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>&
         };
     auto masked = [&](int i, int j, int k) -> bool {
         switch (where) {
-        case Stagger::U: return g.isSolid(i - 1, j, k) || g.isSolid(i, j, k);
-        case Stagger::V: return g.isSolid(i, j - 1, k) || g.isSolid(i, j, k);
-        case Stagger::W: return g.isSolid(i, j, k - 1) || g.isSolid(i, j, k);
+        case Stagger::U: return g.blockedU(i, j, k);
+        case Stagger::V: return g.blockedV(i, j, k);
+        case Stagger::W: return g.blockedW(i, j, k);
         default:         return g.isSolid(i, j, k);
         }
         };
@@ -560,7 +685,7 @@ void FluidSolver::applyForces() {
     for (int k = 1; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
-                if (g.isSolid(i, j, k - 1) || g.isSolid(i, j, k)) continue;
+                if (g.blockedW(i, j, k)) continue;
                 const std::size_t below = g.idxC(i, j, k - 1);
                 const std::size_t above = g.idxC(i, j, k);
                 const float       smokeOnFace = 0.5f * (g.c[below] + g.c[above]);
@@ -655,17 +780,17 @@ void FluidSolver::applyVorticityConfinement() {
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 1; i < n; ++i)
-                if (g.isFluid(i - 1, j, k) && g.isFluid(i, j, k))
+                if (!g.blockedU(i, j, k))
                     g.u[g.idxU(i, j, k)] += dt * 0.5f * (cu_[g.idxC(i - 1, j, k)] + cu_[g.idxC(i, j, k)]);
     for (int k = 0; k < n; ++k)
         for (int j = 1; j < n; ++j)
             for (int i = 0; i < n; ++i)
-                if (g.isFluid(i, j - 1, k) && g.isFluid(i, j, k))
+                if (!g.blockedV(i, j, k))
                     g.v[g.idxV(i, j, k)] += dt * 0.5f * (cv_[g.idxC(i, j - 1, k)] + cv_[g.idxC(i, j, k)]);
     for (int k = 1; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i)
-                if (g.isFluid(i, j, k - 1) && g.isFluid(i, j, k))
+                if (!g.blockedW(i, j, k))
                     g.w[g.idxW(i, j, k)] += dt * 0.5f * (cw_[g.idxC(i, j, k - 1)] + cw_[g.idxC(i, j, k)]);
 }
 
