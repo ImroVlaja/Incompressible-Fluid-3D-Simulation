@@ -13,6 +13,9 @@
 #   - fluid_<S>_N<n>.vtkhdf  jedan fajl, iz tools/vti_to_vtkhdf.py (ParaView >= 5.12)
 #   - obrazac "fluid_S2_N32_*.vti" (stari nacin; radi i sa starim ASCII fajlovima)
 #
+# Prepreka zadana mrezom: fluid_serial ... --mesh model.stl --export on upisuje obstacle.stl pored .pvd
+# (vec u koordinatama simulacije); skripta ga sama pronalazi i crta kao glatku povrs.
+#
 # Zbog brzine ucitavanja i reprodukcije:
 #   - cita se samo polje "c" (velocity se za prikaz ne koristi: 3/5 podataka manje po frameu);
 #   - prepreka (solid) i okvir kutije se racunaju JEDNOM iz prvog koraka (ForceTime), ne u svakom frameu;
@@ -30,11 +33,12 @@ try:
     _HERE = os.path.dirname(os.path.abspath(__file__))
 except NameError:                                  # "Run Script" u nekim verzijama nema __file__
     _HERE = os.getcwd()
-SOURCE = os.path.join(_HERE, "..", "output", "fluid_S5_N32.pvd")   # <-- PROMIJENI (.pvd, .vtkhdf ili *.vti)
+SOURCE = os.path.join(_HERE, "..", "output", "fluid_S2_N64.pvd")   # <-- PROMIJENI (.pvd, .vtkhdf ili *.vti)
 MODE = "iso"                                      # "iso" ili "volume"
 SAVE_FRAMES = False                               # True: snimi PNG sliku za svaki korak
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(SOURCE)), "frames")
 RESOLUTION = [1280, 1280]                         # parni brojevi (zbog videa)
+MESH_FILE = os.path.join(os.path.dirname(os.path.abspath(SOURCE)), "obstacle.stl")   # pise fluid_serial --mesh ... --export on
 CACHE_ANIMATION = True                            # drzi geometriju frameova u memoriji (brzo ponovno pustanje)
 CACHE_LIMIT_MB = 2048                             # gornja granica tog kesa
 
@@ -141,7 +145,8 @@ if MODE == "iso":
     set_preset(height_lut, ["Turbo", "Jet", "Rainbow Uniform"])
 
     # prepreka (S2): maska solid = 1, iz prvog koraka (ne mijenja se u vremenu)
-    if has_solid:
+    # (ako postoji obstacle.stl, prepreka se crta kao glatka mreza ispod, a ne kao maska celija)
+    if has_solid and not os.path.exists(MESH_FILE):
         obstacle = Contour(registrationName="prepreka", Input=cell_point_data(static, "pts_staticno"))
         obstacle.ContourBy = ["POINTS", "solid"]
         obstacle.Isosurfaces = [0.5]
@@ -168,6 +173,19 @@ elif MODE == "volume":
                     1.00, 0.90, 0.5, 0.0]
 else:
     raise RuntimeError('MODE mora biti "iso" ili "volume"')
+
+# prepreka zadana mrezom (--mesh): originalna trouglasta povrs, ne maska celija; ne mijenja se u vremenu
+if os.path.exists(MESH_FILE):
+    mesh_src = OpenDataFile(MESH_FILE)
+    RenameSource("prepreka_mreza", mesh_src)
+    mesh_smooth = SurfaceNormals(registrationName="prepreka_normale", Input=mesh_src)   # glatko sjencenje
+    mesh_disp = Show(mesh_smooth, view)
+    mesh_disp.Representation = "Surface"
+    mesh_disp.ColorArrayName = ["POINTS", ""]
+    mesh_disp.AmbientColor = [0.78, 0.78, 0.82]
+    mesh_disp.DiffuseColor = [0.78, 0.78, 0.82]
+    mesh_disp.Specular = 0.6
+    print("Prepreka (mreza): %s" % MESH_FILE)
 
 # okvir kutije (staticno)
 box = Outline(registrationName="kutija", Input=static)

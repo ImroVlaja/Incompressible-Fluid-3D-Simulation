@@ -49,13 +49,30 @@ public:
     void setSolid(int i, int j, int k, bool s) { solid[idxC(i, j, k)] = s ? 1 : 0; }
     std::size_t solidCount() const;
 
+    // Udio otvorene povrsine stranice u [0, 1] (djelimicne stranice za prepreke zadane mrezom).
+    // Prazni nizovi = obicna maska (voksel): stranica je otvorena ako nijedna susjedna celija nije cvrsta.
+    // Kad su alocirani, a == 0 znaci zatvorenu stranicu (zid kutije, prepreka), a u (0, 1] otvorenu.
+    // Nikad nije 0 < a < minFraction; stranice uz cvrste celije su 0.
+    bool hasFractions() const { return !au.empty(); }
+    void allocFractions();   // sve unutrasnje stranice 1, zidovi kutije 0
+    void clearFractions();
+    bool blockedU(int i, int j, int k) const {   // i u [0, N]
+        return au.empty() ? (isSolid(i - 1, j, k) || isSolid(i, j, k)) : au[idxU(i, j, k)] <= 0.0f;
+    }
+    bool blockedV(int i, int j, int k) const {
+        return av.empty() ? (isSolid(i, j - 1, k) || isSolid(i, j, k)) : av[idxV(i, j, k)] <= 0.0f;
+    }
+    bool blockedW(int i, int j, int k) const {
+        return aw.empty() ? (isSolid(i, j, k - 1) || isSolid(i, j, k)) : aw[idxW(i, j, k)] <= 0.0f;
+    }
+
     // Polozaji uzoraka [m].
     Vec3 cellCenter(int i, int j, int k) const {
-        return {(i + 0.5f) * h_, (j + 0.5f) * h_, (k + 0.5f) * h_};
+        return { (i + 0.5f) * h_, (j + 0.5f) * h_, (k + 0.5f) * h_ };
     }
-    Vec3 uPos(int i, int j, int k) const { return {i * h_, (j + 0.5f) * h_, (k + 0.5f) * h_}; }
-    Vec3 vPos(int i, int j, int k) const { return {(i + 0.5f) * h_, j * h_, (k + 0.5f) * h_}; }
-    Vec3 wPos(int i, int j, int k) const { return {(i + 0.5f) * h_, (j + 0.5f) * h_, k * h_}; }
+    Vec3 uPos(int i, int j, int k) const { return { i * h_, (j + 0.5f) * h_, (k + 0.5f) * h_ }; }
+    Vec3 vPos(int i, int j, int k) const { return { (i + 0.5f) * h_, j * h_, (k + 0.5f) * h_ }; }
+    Vec3 wPos(int i, int j, int k) const { return { (i + 0.5f) * h_, (j + 0.5f) * h_, k * h_ }; }
 
     // Brise fizicka polja; maska prepreke ostaje.
     void clearFields();
@@ -65,6 +82,7 @@ public:
     std::vector<float> c;       // koncentracija dima/boje, [0, 1]
     std::vector<float> theta;   // temperatura relativno prema okolini, 1 u izvoru (S3)
     std::vector<std::uint8_t> solid;
+    std::vector<float> au, av, aw;   // udjeli otvorenosti stranica (vidi hasFractions)
 
 private:
     int   n_;

@@ -12,6 +12,7 @@
 #include "BenchCsv.h"
 #include "FieldDump.h"
 #include "FluidSolver.h"
+#include "Mesh.h"
 #include "RunInfo.h"
 #include "SimConfig.h"
 #include "VTKExporter.h"
@@ -26,8 +27,8 @@ namespace {
     constexpr int kExitInvalidValues = 2;
     constexpr int kExitImplMissing = 3;
 
-    const std::vector<std::string> kKnownImpls = {"serial", "omp", "gpu"};
-    const std::vector<std::string> kBuiltImpls = {"serial"};
+    const std::vector<std::string> kKnownImpls = { "serial", "omp", "gpu" };
+    const std::vector<std::string> kBuiltImpls = { "serial" };
 
     struct Options {
         std::string impl = "serial";
@@ -47,6 +48,11 @@ namespace {
         bool        tol = false;
         bool        info = false;
         bool        listImpl = false;
+
+        // Prepreka zadana trouglastom mrezom (izvan specifikacije; zamjenjuje kuglu u scenariju).
+        MeshObstacle mesh;
+        bool         meshGiven = false;         // --mesh
+        bool         meshOptionsGiven = false;  // bilo koja --mesh-* opcija
 
         // Bilo koja --export-* opcija ukljucuje izvoz (exportImplied), osim ako je izricito zadano --export off.
         int             exportSwitch = -1;  // -1 = nije zadano, 0 = off, 1 = on
@@ -87,7 +93,7 @@ namespace {
         if (b == std::string::npos) return false;
         int x = 0, y = 0, z = 0;
         return toInt(s.substr(0, a), x) && toInt(s.substr(a + 1, b - a - 1), y) && toInt(s.substr(b + 1), z) &&
-               x > 0 && y > 0 && z > 0;
+            x > 0 && y > 0 && z > 0;
     }
 
     bool parseStepList(const std::string& s, std::set<int>& out) {
@@ -101,6 +107,25 @@ namespace {
             start = end + 1;
         }
         return !out.empty();
+    }
+
+    // "x,y,z" -> tri broja
+    bool parseTriple(const std::string& s, double& a, double& b, double& c) {
+        const std::size_t p = s.find(',');
+        const std::size_t q = p == std::string::npos ? p : s.find(',', p + 1);
+        if (q == std::string::npos) return false;
+        char* end = nullptr;
+        const std::string sa = s.substr(0, p), sb = s.substr(p + 1, q - p - 1), sc = s.substr(q + 1);
+        a = std::strtod(sa.c_str(), &end); if (sa.empty() || *end) return false;
+        b = std::strtod(sb.c_str(), &end); if (sb.empty() || *end) return false;
+        c = std::strtod(sc.c_str(), &end); if (sc.empty() || *end) return false;
+        return true;
+    }
+
+    bool toDouble(const std::string& s, double& out) {
+        char* end = nullptr;
+        out = std::strtod(s.c_str(), &end);
+        return !s.empty() && *end == '\0';
     }
 
     void printUsage() {
@@ -121,6 +146,14 @@ namespace {
             "  --tol                         pritisak do relativnog reziduala 1e-3 umjesto K iteracija\n"
             "  --viz                         podesavanja samo za vizualizaciju (ne za mjerenja); 800 koraka ako --steps nije zadan\n"
             "  --set kljuc=vrijednost        uz --viz: promijeni parametar izgleda (npr. vorticityEps=8, sigma=0.05)\n"
+            "Prepreka zadana mrezom (zamjenjuje kuglu; radi uz bilo koji scenarij):\n"
+            "  --mesh FAJL|builtin:IME       .stl (binarni/ASCII), .obj ili sphere|box|cylinder|cone|tree\n"
+            "  --mesh-pos x,y,z              centar ogradjujuceg kvadra mreze [m] (podrazumijevano 0.5,0.5,0.5)\n"
+            "  --mesh-size S                 najveca dimenzija mreze [m] (podrazumijevano 0.3)\n"
+            "  --mesh-rotz STEPENI           rotacija oko ose z (podrazumijevano 0)\n"
+            "  --mesh-up y|z                 osa 'gore' u modelu (podrazumijevano z)\n"
+            "  --mesh-mode fraction|voxel    djelimicne stranice (podrazumijevano) ili obicna maska celija\n"
+            "  --mesh-samples S              uzoraka po celiji po osi za udjele, neparan (podrazumijevano 3)\n"
             "  --info                        ispisi podatke o masini i buildu i izadji\n"
             "  --list-impl                   ispisi ugradjene implementacije i izadji\n"
             "Izvoz za ParaView:\n"
@@ -154,9 +187,11 @@ namespace {
                 if (eq != std::string::npos) {
                     key = a.substr(0, eq);
                     val = a.substr(eq + 1);
-                } else if (i + 1 < argc) {
+                }
+                else if (i + 1 < argc) {
                     val = argv[++i];
-                } else {
+                }
+                else {
                     std::fprintf(stderr, "Opcija %s trazi vrijednost\n", a.c_str());
                     return 1;
                 }
@@ -168,47 +203,96 @@ namespace {
                         return 1;
                     }
                     o.impl = val;
-                } else if (key == "--scenario") {
+                }
+                else if (key == "--scenario") {
                     o.scenario = val;
-                } else if (key == "--N" || key == "--n") {
+                }
+                else if (key == "--N" || key == "--n") {
                     if (!toInt(val, o.n) || o.n < 2) { std::fprintf(stderr, "--N: cijeli broj >= 2\n"); return 1; }
-                } else if (key == "--steps") {
+                }
+                else if (key == "--steps") {
                     if (!toInt(val, o.steps) || o.steps < 0) { std::fprintf(stderr, "--steps: cijeli broj >= 0\n"); return 1; }
-                } else if (key == "--K") {
+                }
+                else if (key == "--K") {
                     if (!toInt(val, o.jacobiIters) || o.jacobiIters < 1) { std::fprintf(stderr, "--K: cijeli broj >= 1\n"); return 1; }
-                } else if (key == "--threads") {
+                }
+                else if (key == "--threads") {
                     int t = 0;
                     if (!toInt(val, t) || t < 1) { std::fprintf(stderr, "--threads: cijeli broj >= 1\n"); return 1; }
                     o.threads = val;
-                } else if (key == "--schedule") {
+                }
+                else if (key == "--schedule") {
                     if (val != "static" && val != "dynamic") { std::fprintf(stderr, "--schedule: static ili dynamic\n"); return 1; }
                     o.schedule = val;
-                } else if (key == "--wg") {
+                }
+                else if (key == "--wg") {
                     if (!parseWorkGroup(val)) { std::fprintf(stderr, "--wg: oblik AxBxC, npr. 8x8x4\n"); return 1; }
                     o.workGroup = val;
-                } else if (key == "--warmup") {
+                }
+                else if (key == "--warmup") {
                     if (!toInt(val, o.warmupSteps) || o.warmupSteps < 0) { std::fprintf(stderr, "--warmup: cijeli broj >= 0\n"); return 1; }
-                } else if (key == "--rep") {
+                }
+                else if (key == "--rep") {
                     if (!toInt(val, o.repetition) || o.repetition < 0) { std::fprintf(stderr, "--rep: cijeli broj >= 0\n"); return 1; }
-                } else if (key == "--out") {
+                }
+                else if (key == "--out") {
                     if (val.empty()) { std::fprintf(stderr, "--out: prazna putanja\n"); return 1; }
                     o.csvPath = val;
-                } else if (key == "--dump") {
+                }
+                else if (key == "--dump") {
                     if (!parseStepList(val, o.dumpSteps)) { std::fprintf(stderr, "--dump: lista koraka, npr. 1,10,200\n"); return 1; }
-                } else if (key == "--dump-dir") {
+                }
+                else if (key == "--dump-dir") {
                     if (val.empty()) { std::fprintf(stderr, "--dump-dir: prazna putanja\n"); return 1; }
                     o.dumpDir = val;
-                } else if (key == "--tag") {
+                }
+                else if (key == "--tag") {
                     o.tag = val;
-                } else if (key == "--set") {
+                }
+                else if (key == "--set") {
                     const std::size_t sep = val.find('=');
                     if (sep == std::string::npos || sep == 0) { std::fprintf(stderr, "--set: oblik kljuc=vrijednost\n"); return 1; }
                     o.vizOverrides.emplace_back(val.substr(0, sep), val.substr(sep + 1));
-                } else if (key == "--export") {
+                }
+                else if (key == "--mesh") {
+                    if (val.empty()) { std::fprintf(stderr, "--mesh: prazna putanja\n"); return 1; }
+                    o.mesh.path = val;
+                    o.meshGiven = true;
+                }
+                else if (key == "--mesh-pos") {
+                    if (!parseTriple(val, o.mesh.cx, o.mesh.cy, o.mesh.cz)) { std::fprintf(stderr, "--mesh-pos: oblik x,y,z\n"); return 1; }
+                    o.meshOptionsGiven = true;
+                }
+                else if (key == "--mesh-size") {
+                    if (!toDouble(val, o.mesh.size) || o.mesh.size <= 0.0 || o.mesh.size > 1.0) { std::fprintf(stderr, "--mesh-size: broj u (0, 1]\n"); return 1; }
+                    o.meshOptionsGiven = true;
+                }
+                else if (key == "--mesh-rotz") {
+                    if (!toDouble(val, o.mesh.rotZDeg)) { std::fprintf(stderr, "--mesh-rotz: ugao u stepenima\n"); return 1; }
+                    o.meshOptionsGiven = true;
+                }
+                else if (key == "--mesh-up") {
+                    if (val == "y") o.mesh.yUp = true;
+                    else if (val == "z") o.mesh.yUp = false;
+                    else { std::fprintf(stderr, "--mesh-up: y ili z\n"); return 1; }
+                    o.meshOptionsGiven = true;
+                }
+                else if (key == "--mesh-mode") {
+                    if (val == "fraction") o.mesh.mode = MeshMode::Fraction;
+                    else if (val == "voxel") o.mesh.mode = MeshMode::Voxel;
+                    else { std::fprintf(stderr, "--mesh-mode: fraction ili voxel\n"); return 1; }
+                    o.meshOptionsGiven = true;
+                }
+                else if (key == "--mesh-samples") {
+                    if (!toInt(val, o.mesh.samples) || o.mesh.samples < 1 || o.mesh.samples > 9) { std::fprintf(stderr, "--mesh-samples: 1..9\n"); return 1; }
+                    o.meshOptionsGiven = true;
+                }
+                else if (key == "--export") {
                     if (val == "on" || val == "1") o.exportSwitch = 1;
                     else if (val == "off" || val == "0") o.exportSwitch = 0;
                     else { std::fprintf(stderr, "--export: ocekuje on ili off\n"); return 1; }
-                } else if (key == "--export-format") {
+                }
+                else if (key == "--export-format") {
                     if (val == "vti") o.ascii = false;
                     else if (val == "vti-ascii" || val == "ascii") o.ascii = true;
                     else if (val == "vtkhdf") {
@@ -217,34 +301,42 @@ namespace {
                             "u EXPORT.md pokazuje da binarni .vti vec uklanja usko grlo). Za jedan .vtkhdf fajl:\n"
                             "  fluid_serial ... --export on   pa   python tools/vti_to_vtkhdf.py <dir>/fluid_<S>_N<n>.pvd\n");
                         return 1;
-                    } else { std::fprintf(stderr, "--export-format: vti ili vti-ascii\n"); return 1; }
-                } else if (key == "--export-compress") {
+                    }
+                    else { std::fprintf(stderr, "--export-format: vti ili vti-ascii\n"); return 1; }
+                }
+                else if (key == "--export-compress") {
                     if (val == "zlib") {
                         if (!VTKExporter::zlibAvailable()) {
                             std::fprintf(stderr, "zlib nije ugradjen (CMake: -DFLUID_WITH_ZLIB=ON)\n");
                             return 1;
                         }
                         o.compress = true;
-                    } else if (val == "none") o.compress = false;
+                    }
+                    else if (val == "none") o.compress = false;
                     else { std::fprintf(stderr, "--export-compress: zlib ili none\n"); return 1; }
-                } else if (key == "--export-level") {
+                }
+                else if (key == "--export-level") {
                     if (!toInt(val, o.vti.zlibLevel) || o.vti.zlibLevel < 1 || o.vti.zlibLevel > 9) {
                         std::fprintf(stderr, "--export-level: 1..9\n");
                         return 1;
                     }
-                } else if (key == "--export-every") {
+                }
+                else if (key == "--export-every") {
                     if (!toInt(val, o.every) || o.every < 1) { std::fprintf(stderr, "--export-every: N >= 1\n"); return 1; }
                     o.everyGiven = true;
-                } else if (key == "--export-fields") {
+                }
+                else if (key == "--export-fields") {
                     if (!ExportFields::parse(val, o.vti.fields)) {
                         std::fprintf(stderr, "--export-fields: lista od c, velocity, solid, theta (npr. c,solid)\n");
                         return 1;
                     }
                     o.fieldsGiven = true;
-                } else if (key == "--export-dir") {
+                }
+                else if (key == "--export-dir") {
                     if (val.empty()) { std::fprintf(stderr, "--export-dir: prazna putanja\n"); return 1; }
                     o.dir = val;
-                } else {
+                }
+                else {
                     std::fprintf(stderr, "Nepoznata opcija: %s\n", a.c_str());
                     return 1;
                 }
@@ -255,10 +347,12 @@ namespace {
             else if (startsWith(a, "every=")) {
                 if (!toInt(a.substr(6), o.every) || o.every < 1) return 1;
                 o.everyGiven = true;
-            } else if (startsWith(a, "dir=")) {
+            }
+            else if (startsWith(a, "dir=")) {
                 o.dir = a.substr(4);
                 if (o.dir.empty()) return 1;
-            } else if (positional.size() < 3) positional.push_back(a);
+            }
+            else if (positional.size() < 3) positional.push_back(a);
             else {
                 std::fprintf(stderr, "Nepoznata opcija: %s\n", a.c_str());
                 return 1;
@@ -302,9 +396,9 @@ namespace {
 
     const char* encodingName(VtkEncoding e) {
         switch (e) {
-            case VtkEncoding::Ascii: return "vti-ascii";
-            case VtkEncoding::Raw: return "vti binarni";
-            case VtkEncoding::Zlib: return "vti binarni+zlib";
+        case VtkEncoding::Ascii: return "vti-ascii";
+        case VtkEncoding::Raw: return "vti binarni";
+        case VtkEncoding::Zlib: return "vti binarni+zlib";
         }
         return "?";
     }
@@ -370,6 +464,15 @@ int main(int argc, char** argv) {
         if (n < 2 || steps < 0) { printUsage(); return kExitError; }
 
         SimConfig cfg = makeScenario(id, n);
+        if (opt.meshOptionsGiven && !opt.meshGiven) {
+            std::fprintf(stderr, "--mesh-* opcije traze --mesh\n");
+            return kExitError;
+        }
+        if (opt.meshGiven) {
+            cfg.hasMesh = true;
+            cfg.hasObstacle = false;   // mreza zamjenjuje kuglu (S2)
+            cfg.mesh = opt.mesh;
+        }
         if (cfg.vizOnly && !opt.viz) {
             opt.viz = true;
             std::printf("Scenarij %s postoji samo za vizualizaciju; radi kao uz --viz.\n", cfg.name.c_str());
@@ -406,6 +509,23 @@ int main(int argc, char** argv) {
             solver.grid().h(), cfg.dt, cfg.rho, cfg.jacobiIters);
         std::printf("Celije izvora: %zu | cvrste celije: %zu od %zu\n", solver.sourceCellCount(),
             solver.grid().solidCount(), solver.grid().cellCount());
+        if (cfg.hasMesh) {
+            const TriMesh& m = solver.obstacleMesh();
+            const VoxelizeStats& ms = solver.meshStats();
+            const MeshBounds     b = m.bounds();
+            std::printf("Mreza: %s | %zu trouglova | %s (%d uzorka/celiji) | kutija [%.3f %.3f %.3f] - [%.3f %.3f %.3f]\n",
+                cfg.mesh.path.c_str(), m.t.size(),
+                cfg.mesh.mode == MeshMode::Fraction ? "djelimicne stranice" : "voxel", cfg.mesh.mode == MeshMode::Fraction ? cfg.mesh.samples : 1,
+                b.lo.x, b.lo.y, b.lo.z, b.hi.x, b.hi.y, b.hi.z);
+            std::printf("       zapremina mreze %.5f m^3 | uzorkovano %.5f m^3 | cvrste celije %zu | presjecene celije %zu\n",
+                ms.meshVolume, ms.gridVolume, ms.solidCells, ms.cutCells);
+            const std::size_t openEdges = m.openEdgeCount();
+            if (openEdges > 0 || ms.unbalancedColumns > 0)
+                std::printf("       UPOZORENJE: mreza nije zatvorena (%zu otvorenih ivica, %zu zraka bez izlaza); unutrasnjost moze biti pogresna\n",
+                    openEdges, ms.unbalancedColumns);
+            if (b.lo.x < 0.0 || b.lo.y < 0.0 || b.lo.z < 0.0 || b.hi.x > 1.0 || b.hi.y > 1.0 || b.hi.z > 1.0)
+                std::printf("       UPOZORENJE: mreza izlazi iz kutije [0,1]^3 (smanji --mesh-size ili pomjeri --mesh-pos)\n");
+        }
         if (opt.exportOn())
             std::printf("Izvoz: %s%s | svaki %d. korak | polja %s | %s\n", encodingName(opt.vti.encoding),
                 opt.vti.encoding == VtkEncoding::Zlib ? (" (nivo " + std::to_string(opt.vti.zlibLevel) + ")").c_str() : "",
@@ -429,6 +549,15 @@ int main(int argc, char** argv) {
                 return kExitError;
             }
         }
+        // Mreza se izvozi jednom (ne mijenja se u vremenu), vec postavljena u koordinate simulacije.
+        if (series && cfg.hasMesh) {
+            const std::string stlPath = (std::filesystem::path(opt.dir) / "obstacle.stl").string();
+            if (!writeBinaryStl(solver.obstacleMesh(), stlPath)) {
+                std::fprintf(stderr, "Greska: ne mogu upisati %s\n", stlPath.c_str());
+                return kExitError;
+            }
+            std::printf("Mreza prepreke: %s\n", std::filesystem::absolute(stlPath).string().c_str());
+        }
         auto writeFrame = [&]() -> bool {
             const int s = solver.stepCount();
             if (!series->writeFrame(solver.grid(), s, static_cast<double>(s) * cfg.dt)) {
@@ -437,7 +566,7 @@ int main(int argc, char** argv) {
                 return false;
             }
             return true;
-        };
+            };
         auto writeDumpIfRequested = [&]() -> bool {
             const int s = solver.stepCount();
             if (opt.dumpSteps.count(s) == 0) return true;
@@ -445,7 +574,7 @@ int main(int argc, char** argv) {
             if (writeFieldDump(path, solver.grid(), s)) return true;
             std::fprintf(stderr, "Greska: ne mogu upisati %s\n", path.c_str());
             return false;
-        };
+            };
 
         printDiagHeader();
         Diagnostics d0 = solver.computeDiagnostics();

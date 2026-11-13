@@ -17,6 +17,24 @@ struct Sphere {
 
 enum class AdvectionScheme { SemiLagrange, MacCormack, BFECC };
 
+// Nacin na koji se mreza prepreke prenosi na MAC mrezu.
+//   Voxel:    celija je cvrsta ako joj je centar unutar mreze (isto pravilo kao za kuglu u spec. 2.9)
+//   Fraction: svaka stranica dobije udio otvorene povrsine a u [0,1] (djelimicne stranice); divergencija
+//             i Laplasijan pritiska koriste te udjele, pa povrs ne mora pratiti ivice celija
+enum class MeshMode { Voxel, Fraction };
+
+// Prepreka zadana trouglastom mrezom (izvan specifikacije; zamjenjuje kuglu `obstacle`).
+struct MeshObstacle {
+    std::string path;                      // fajl (.stl, .obj) ili "builtin:sphere|box|cylinder|cone|tree"
+    double      cx = 0.5, cy = 0.5, cz = 0.5;   // centar ogradjujuceg kvadra [m]
+    double      size = 0.3;                // najveca dimenzija ogradjujuceg kvadra [m]
+    double      rotZDeg = 0.0;             // rotacija oko ose z [stepeni]
+    bool        yUp = false;               // model ima y kao "gore" (vecina OBJ/glTF modela)
+    MeshMode    mode = MeshMode::Fraction;
+    int         samples = 3;               // podjela svake celije po osi za racun udjela (neparan broj)
+    float       minFraction = 0.02f;       // udjeli ispod ove vrijednosti smatraju se zatvorenim
+};
+
 struct SimConfig {
     ScenarioId  id = ScenarioId::S0;
     std::string name = "S0";
@@ -48,6 +66,8 @@ struct SimConfig {
     Sphere source;
     bool   hasObstacle = false;
     Sphere obstacle;
+    bool         hasMesh = false;   // ako je true, mreza zamjenjuje kuglu (hasObstacle se ne koristi)
+    MeshObstacle mesh;
 
     // Izvan specifikacije (sve iskljuceno u S0-S4, ukljucuje se sa --viz).
     AdvectionScheme velocityAdvection = AdvectionScheme::SemiLagrange;

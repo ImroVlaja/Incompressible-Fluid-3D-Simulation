@@ -26,6 +26,8 @@ add_library(fluid_core STATIC
     src/RunInfo.cpp
     src/BenchCsv.cpp
     src/FieldDump.cpp
+    src/Mesh.cpp
+    src/MeshVoxelizer.cpp
 )
 target_include_directories(fluid_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_definitions(fluid_core PRIVATE _CRT_SECURE_NO_WARNINGS)

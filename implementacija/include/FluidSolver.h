@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "Grid3D.h"
+#include "Mesh.h"
+#include "MeshVoxelizer.h"
 #include "SimConfig.h"
 
 // Faze jednog koraka iz tabele 5 specifikacije, istim redoslijedom kao u step().
@@ -104,6 +106,10 @@ public:
 
     std::size_t sourceCellCount() const { return sourceCells_.size(); }
 
+    // Prepreka zadana mrezom (prazna ako cfg.hasMesh nije postavljen) i statistika njenog prenosa na mrezu.
+    const TriMesh& obstacleMesh() const { return mesh_; }
+    const VoxelizeStats& meshStats() const { return meshStats_; }
+
     // Iz zadnjeg computeDivergence().
     double maxAbsDivergence() const;
 
@@ -115,6 +121,8 @@ public:
 
 private:
     void buildObstacleMask();
+    void buildInvDiag();
+    void jacobiIterationFractions();
     void buildSourceCells();
 
     void advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where, AdvectionScheme scheme);
@@ -149,6 +157,11 @@ private:
     std::vector<float>  cu_, cv_, cw_, ox_, oy_, oz_, om_;
     std::vector<std::size_t> sourceCells_;
     std::vector<WeightedSample> gaussianCells_, gaussianFacesW_;
+    // Mreza prepreke: ucitava se u konstruktoru, a u masku/udjele pretvara jednom (maskBuilt_).
+    TriMesh       mesh_;
+    VoxelizeStats meshStats_;
+    bool          maskBuilt_ = false;
+    std::vector<float> invDiag_;   // 1 / sum(a) po celijama (samo uz djelimicne stranice)
     int steps_ = 0;
     Diagnostics lastDiag_;
     int         diagCount_ = 0;
