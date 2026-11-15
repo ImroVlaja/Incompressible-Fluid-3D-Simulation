@@ -297,6 +297,81 @@ void FluidSolver::jacobiIteration() {
     grid_.p.swap(pNew_);
 }
 
+void FluidSolver::pressureIteration() {
+    if (cfg_.pressureSolver == PressureSolver::RedBlack) {
+        redBlackSweep(0);
+        redBlackSweep(1);
+    }
+    else {
+        jacobiIteration();
+    }
+}
+
+// Crno-crveni Gauss-Seidel / SOR (izvan specifikacije). Celije se dijele u dvije boje po parnosti
+// i + j + k; svih susjeda neke celije je suprotne boje, pa se jedna boja azurira "u mjestu" iz vec
+// azuriranih vrijednosti druge. Za razliku od Jacobija:
+//   - nema drugog bafera (pNew_) ni zamjene, pa je manje prometa kroz memoriju,
+//   - nove vrijednosti se koriste odmah, pa je konvergencija oko dva puta brza po iteraciji
+//     (faktor konvergencije se kvadrira), a sa omega ~ 1.8 jos mnogo brza (SOR),
+//   - svaka boja je potpuno paralelna (nema zavisnosti unutar boje), pa se OpenMP/GPU verzija
+//     pise kao dvije paralelne petlje.
+// Jedna "iteracija" = crvena + crna polusweep, pa kosta kao jedna Jacobijeva.
+void FluidSolver::redBlackSweep(int color) {
+    Grid3D& g = grid_;
+    const int   n = g.n();
+    const float h = g.h();
+    const float coef = cfg_.rho * h * h / cfg_.dt;
+    const float omega = cfg_.sorOmega;
+    float* p = g.p.data();
+    const float* div = div_.data();
+    const std::size_t sn = static_cast<std::size_t>(n), nn = sn * sn;
+
+    if (g.hasFractions()) {
+        const float* au = g.au.data();
+        const float* av = g.av.data();
+        const float* aw = g.aw.data();
+        const float* invDiag = invDiag_.data();
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j) {
+                const std::size_t row = sn * (static_cast<std::size_t>(j) + sn * k);
+                const std::size_t uRow = (sn + 1) * (static_cast<std::size_t>(j) + sn * k);
+                const std::size_t vRow = sn * (static_cast<std::size_t>(j) + (sn + 1) * static_cast<std::size_t>(k));
+                for (int i = (color ^ j ^ k) & 1; i < n; i += 2) {
+                    const std::size_t idx = row + i;
+                    const float       id = invDiag[idx];
+                    if (id == 0.0f) { p[idx] = 0.0f; continue; }
+                    float sum = 0.0f, a;
+                    a = au[uRow + i];      if (a > 0.0f) sum += a * p[idx - 1];
+                    a = au[uRow + i + 1];  if (a > 0.0f) sum += a * p[idx + 1];
+                    a = av[vRow + i];      if (a > 0.0f) sum += a * p[idx - sn];
+                    a = av[vRow + i + sn]; if (a > 0.0f) sum += a * p[idx + sn];
+                    a = aw[idx];           if (a > 0.0f) sum += a * p[idx - nn];
+                    a = aw[idx + nn];      if (a > 0.0f) sum += a * p[idx + nn];
+                    const float gs = (sum - coef * div[idx]) * id;
+                    p[idx] = omega == 1.0f ? gs : p[idx] + omega * (gs - p[idx]);
+                }
+            }
+        return;
+    }
+
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = (color ^ j ^ k) & 1; i < n; i += 2) {
+                const std::size_t idx = g.idxC(i, j, k);
+                if (g.solid[idx]) { p[idx] = 0.0f; continue; }
+                float sum = 0.0f;
+                int   cnt = 0;
+                if (g.isFluid(i - 1, j, k)) { sum += p[idx - 1]; ++cnt; }
+                if (g.isFluid(i + 1, j, k)) { sum += p[idx + 1]; ++cnt; }
+                if (g.isFluid(i, j - 1, k)) { sum += p[idx - sn]; ++cnt; }
+                if (g.isFluid(i, j + 1, k)) { sum += p[idx + sn]; ++cnt; }
+                if (g.isFluid(i, j, k - 1)) { sum += p[idx - nn]; ++cnt; }
+                if (g.isFluid(i, j, k + 1)) { sum += p[idx + nn]; ++cnt; }
+                const float gs = cnt > 0 ? (sum - coef * div[idx]) / static_cast<float>(cnt) : 0.0f;
+                p[idx] = omega == 1.0f ? gs : p[idx] + omega * (gs - p[idx]);
+            }
+}
+
 // Isto kao jacobiIteration(), ali sa udjelima otvorenosti stranica (djelimicne stranice, Batty i dr. 2007):
 //   sum_f a_f (p_f - p) = (rho h^2 / dt) d,   d = sum(a u po stranicama) / h
 //   p_novo = [sum a_f p_f - (rho h^2 / dt) d] / sum a_f
@@ -357,7 +432,7 @@ void FluidSolver::subtractMeanPressure() {
 // grid_.p se ne brise: pritisak iz proslog koraka je pocetna vrijednost, jer se sporo mijenja
 // (spec. 2.7).
 void FluidSolver::solvePressure() {
-    for (int m = 0; m < cfg_.jacobiIters; ++m) jacobiIteration();
+    for (int m = 0; m < cfg_.jacobiIters; ++m) pressureIteration();
     subtractMeanPressure();
     lastPressureIters_ = cfg_.jacobiIters;
 }
@@ -369,7 +444,7 @@ int FluidSolver::solvePressureToTolerance(float tol, int maxIters) {
     if (r0 > 0.0) {
         rel = 1.0;
         while (m < maxIters && rel > static_cast<double>(tol)) {
-            jacobiIteration();
+            pressureIteration();
             ++m;
             rel = pressureResidual() / r0;
         }
@@ -458,20 +533,17 @@ void FluidSolver::projectVelocity() {
 }
 
 namespace {
-    // Ako su lo/hi zadani, vraca i min/max 8 uzoraka oko tacke (limiter za MacCormack/BFECC,
-    // Selle i dr. 2008).
-    float sampleField(const std::vector<float>& f, int n, float h, Stagger where, Vec3 x,
-        float* lo = nullptr, float* hi = nullptr) {
+    // Stagger je parametar sablona: dimenzije i ofseti postaju konstante pri prevodjenju, a osam
+    // uzoraka se cita iz jedne bazne adrese (i1 = i0 + 1 uvijek, jer je i0 <= dim - 2).
+    // Redoslijed i oblik racuna je isti kao ranije, pa su rezultati bit-po-bit isti.
+    template <Stagger Where>
+    inline float sampleT(const std::vector<float>& f, int n, float h, Vec3 x, float* lo = nullptr,
+        float* hi = nullptr) {
         // Ofset prvog uzorka u jedinicama h: centri celija su na (i + 0.5) h, a stranice
         // na i h duz svoje ose (isto kao uPos/vPos/wPos u Grid3D).
-        int   nx = n, ny = n, nz = n;
-        float ox = 0.5f, oy = 0.5f, oz = 0.5f;
-        switch (where) {
-        case Stagger::U: nx = n + 1; ox = 0.0f; break;
-        case Stagger::V: ny = n + 1; oy = 0.0f; break;
-        case Stagger::W: nz = n + 1; oz = 0.0f; break;
-        case Stagger::Cell: break;
-        }
+        constexpr bool ex = Where == Stagger::U, ey = Where == Stagger::V, ez = Where == Stagger::W;
+        const int   nx = n + (ex ? 1 : 0), ny = n + (ey ? 1 : 0), nz = n + (ez ? 1 : 0);
+        constexpr float ox = ex ? 0.0f : 0.5f, oy = ey ? 0.0f : 0.5f, oz = ez ? 0.0f : 0.5f;
 
         // Zid ne propusta dim ni temperaturu, pa tacka unazad ostaje u kutiji (spec. 2.9).
         x.x = std::min(std::max(x.x, 0.0f), 1.0f);
@@ -483,28 +555,25 @@ namespace {
         const float gy = std::min(std::max(x.y / h - oy, 0.0f), static_cast<float>(ny - 1));
         const float gz = std::min(std::max(x.z / h - oz, 0.0f), static_cast<float>(nz - 1));
 
-        const int i0 = std::min(static_cast<int>(gx), std::max(nx - 2, 0));
-        const int j0 = std::min(static_cast<int>(gy), std::max(ny - 2, 0));
-        const int k0 = std::min(static_cast<int>(gz), std::max(nz - 2, 0));
-        const int i1 = std::min(i0 + 1, nx - 1);
-        const int j1 = std::min(j0 + 1, ny - 1);
-        const int k1 = std::min(k0 + 1, nz - 1);
+        const int i0 = std::min(static_cast<int>(gx), nx - 2);
+        const int j0 = std::min(static_cast<int>(gy), ny - 2);
+        const int k0 = std::min(static_cast<int>(gz), nz - 2);
         const float tx = gx - static_cast<float>(i0);
         const float ty = gy - static_cast<float>(j0);
         const float tz = gz - static_cast<float>(k0);
 
-        auto at = [&](int i, int j, int k) {
-            return f[static_cast<std::size_t>(i) + static_cast<std::size_t>(nx) *
-                (static_cast<std::size_t>(j) + static_cast<std::size_t>(ny) * k)];
-            };
+        const std::size_t sy = static_cast<std::size_t>(nx);
+        const std::size_t sz = sy * static_cast<std::size_t>(ny);
+        const float* p = f.data() + static_cast<std::size_t>(i0) + sy * static_cast<std::size_t>(j0) + sz * static_cast<std::size_t>(k0);
+
         // Oblik a + t (b - a) za a == b daje tacno a, pa konstantno polje ostaje tacno
         // konstantno (test T2).
         auto lerp = [](float a, float b, float t) { return a + t * (b - a); };
 
-        const float a000 = at(i0, j0, k0), a100 = at(i1, j0, k0);
-        const float a010 = at(i0, j1, k0), a110 = at(i1, j1, k0);
-        const float a001 = at(i0, j0, k1), a101 = at(i1, j0, k1);
-        const float a011 = at(i0, j1, k1), a111 = at(i1, j1, k1);
+        const float a000 = p[0], a100 = p[1];
+        const float a010 = p[sy], a110 = p[sy + 1];
+        const float a001 = p[sz], a101 = p[sz + 1];
+        const float a011 = p[sz + sy], a111 = p[sz + sy + 1];
 
         if (lo && hi) {
             *lo = std::min(std::min(std::min(a000, a100), std::min(a010, a110)),
@@ -519,6 +588,18 @@ namespace {
         const float c11 = lerp(a011, a111, tx);
         return lerp(lerp(c00, c10, ty), lerp(c01, c11, ty), tz);
     }
+
+    // Ako su lo/hi zadani, vraca i min/max 8 uzoraka oko tacke (limiter za MacCormack/BFECC,
+    // Selle i dr. 2008).
+    float sampleField(const std::vector<float>& f, int n, float h, Stagger where, Vec3 x,
+        float* lo = nullptr, float* hi = nullptr) {
+        switch (where) {
+        case Stagger::U: return sampleT<Stagger::U>(f, n, h, x, lo, hi);
+        case Stagger::V: return sampleT<Stagger::V>(f, n, h, x, lo, hi);
+        case Stagger::W: return sampleT<Stagger::W>(f, n, h, x, lo, hi);
+        default:         return sampleT<Stagger::Cell>(f, n, h, x, lo, hi);
+        }
+    }
 }  // namespace
 
 float FluidSolver::interpolate(const std::vector<float>& f, Stagger where, Vec3 x) const {
@@ -526,8 +607,10 @@ float FluidSolver::interpolate(const std::vector<float>& f, Stagger where, Vec3 
 }
 
 Vec3 FluidSolver::velocityAt(Vec3 x) const {
-    return { interpolate(grid_.u, Stagger::U, x), interpolate(grid_.v, Stagger::V, x),
-            interpolate(grid_.w, Stagger::W, x) };
+    const int   n = grid_.n();
+    const float h = grid_.h();
+    return { sampleT<Stagger::U>(grid_.u, n, h, x), sampleT<Stagger::V>(grid_.v, n, h, x),
+            sampleT<Stagger::W>(grid_.w, n, h, x) };
 }
 
 // RK2 (midpoint): xm = x - 0.5 signedDt u(x), rezultat x - signedDt u(xm).
@@ -550,8 +633,59 @@ Vec3 FluidSolver::trace(Vec3 x, float signedDt) const {
 // Kod MacCormack i BFECC rezultat se ogranicava na [min, max] 8 uzoraka src oko xb, jer
 // korekcija greske inace pravi nove ekstreme i nestabilnost (Selle i dr. 2008).
 // Uzorci na cvrstim celijama i stranicama uz njih su 0.
-void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where,
-    AdvectionScheme scheme) {
+// Skalar (dim, temperatura) je na pocetku nula u vecem dijelu kutije. Ako je src jednak nuli u svih
+// (R = ceil(pomak) + 2) celija oko x, svih osam uzoraka u xb (i u hat(xf)) je nula, pa je rezultat
+// advekcije u x tacno nula i trasiranje se moze preskociti; rezultat je isti bit-po-bit.
+// pomak = max|u| dt / h (u celijama) s gornje granice brzine iz polja na pocetku koraka.
+// Vraca false ako preskakanje ne bi uspjelo (skoro sve je aktivno) pa se obicna petlja koristi bez provjera.
+bool FluidSolver::buildActiveMask(const std::vector<float>& src) {
+    const Grid3D& g = grid_;
+    const int     n = g.n();
+    float vmax = 0.0f;
+    for (const std::vector<float>* f : { &g.u, &g.v, &g.w })
+        for (float x : *f) {
+            const float a = std::fabs(x);
+            if (!(a <= vmax)) vmax = a;   // NaN postaje vmax, pa se tada ne preskace nista (dolje)
+        }
+    if (!std::isfinite(vmax)) return false;
+    const int R = static_cast<int>(std::ceil(vmax * cfg_.dt / g.h())) + 2;
+    if (R > n) return false;
+
+    const std::size_t cells = g.cellCount();
+    active_.assign(cells, 0);
+    std::size_t nonzero = 0;
+    for (std::size_t i = 0; i < cells; ++i)
+        if (src[i] != 0.0f) { active_[i] = 1; ++nonzero; }
+    if (nonzero == 0) return true;                       // sve je nula
+    if (nonzero * 3 > cells) return false;               // vec je zauzeto >1/3 kutije: preskakanje ne isplati
+
+    // Dilatacija po svakoj osi posebno (kocka radijusa R): klizni zbir
+    std::vector<int> run(static_cast<std::size_t>(n));
+    auto pass = [&](std::size_t base, std::size_t stride) {
+        // linija od n celija: base + t * stride
+        int sum = 0;
+        for (int t = 0; t < std::min(R, n - 1) + 1 && t < n; ++t) sum += active_[base + static_cast<std::size_t>(t) * stride];
+        for (int t = 0; t < n; ++t) {
+            run[t] = sum > 0;
+            const int add = t + R + 1, sub = t - R;
+            if (add < n) sum += active_[base + static_cast<std::size_t>(add) * stride];
+            if (sub >= 0) sum -= active_[base + static_cast<std::size_t>(sub) * stride];
+        }
+        for (int t = 0; t < n; ++t) active_[base + static_cast<std::size_t>(t) * stride] = static_cast<std::uint8_t>(run[t]);
+        };
+    const std::size_t sn = static_cast<std::size_t>(n);
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j) pass(sn * (static_cast<std::size_t>(j) + sn * k), 1);
+    for (int k = 0; k < n; ++k)
+        for (int i = 0; i < n; ++i) pass(static_cast<std::size_t>(i) + sn * sn * k, sn);
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) pass(static_cast<std::size_t>(i) + sn * j, sn * sn);
+    return true;
+}
+
+template <Stagger Where>
+void FluidSolver::advectFieldT(const std::vector<float>& src, std::vector<float>& dst, AdvectionScheme scheme) {
+    constexpr Stagger where = Where;   // konstanta pri prevodjenju: switch-evi ispod se svode na jednu granu
     const Grid3D& g = grid_;
     const int     n = g.n();
     const float   h = g.h();
@@ -586,14 +720,22 @@ void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>&
             (static_cast<std::size_t>(j) + static_cast<std::size_t>(ny) * k);
         };
     auto sample = [&](const std::vector<float>& f, Vec3 x, float* lo = nullptr, float* hi = nullptr) {
-        return sampleField(f, n, h, where, x, lo, hi);
+        return sampleT<Where>(f, n, h, x, lo, hi);
         };
+
+    // Preskakanje praznih dijelova polja (samo dim/temperatura; vidi buildActiveMask). BFECC ostaje
+    // bez toga jer njegova korekcija greske cita siri okoliš.
+    bool useSkip = false;
+    if constexpr (Where == Stagger::Cell) {
+        if (scheme != AdvectionScheme::BFECC) useSkip = buildActiveMask(src);
+    }
 
     std::vector<float>& semiLagrangeOut = (scheme == AdvectionScheme::SemiLagrange) ? dst : hat_;
     for (int k = 0; k < nz; ++k)
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
                 const std::size_t idx = index(i, j, k);
+                if (useSkip && !active_[idx]) { semiLagrangeOut[idx] = 0.0f; continue; }
                 semiLagrangeOut[idx] = masked(i, j, k) ? 0.0f : sample(src, trace(pos(i, j, k), dt));
             }
     if (scheme == AdvectionScheme::SemiLagrange) return;
@@ -603,7 +745,7 @@ void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>&
             for (int j = 0; j < ny; ++j)
                 for (int i = 0; i < nx; ++i) {
                     const std::size_t idx = index(i, j, k);
-                    if (masked(i, j, k)) { dst[idx] = 0.0f; continue; }
+                    if ((useSkip && !active_[idx]) || masked(i, j, k)) { dst[idx] = 0.0f; continue; }
                     const Vec3 p = pos(i, j, k);
                     float lo, hi;
                     (void)sample(src, trace(p, dt), &lo, &hi);
@@ -633,6 +775,16 @@ void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>&
                 const float val = sample(err_, xb);
                 dst[idx] = std::min(std::max(val, lo), hi);
             }
+}
+
+void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where,
+    AdvectionScheme scheme) {
+    switch (where) {
+    case Stagger::U: advectFieldT<Stagger::U>(src, dst, scheme); break;
+    case Stagger::V: advectFieldT<Stagger::V>(src, dst, scheme); break;
+    case Stagger::W: advectFieldT<Stagger::W>(src, dst, scheme); break;
+    case Stagger::Cell: advectFieldT<Stagger::Cell>(src, dst, scheme); break;
+    }
 }
 
 // Suma u double (spec. 5.2), da redoslijed sabiranja u paralelnim verzijama ne mijenja faktor.

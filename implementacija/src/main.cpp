@@ -54,6 +54,11 @@ namespace {
         bool         meshGiven = false;         // --mesh
         bool         meshOptionsGiven = false;  // bilo koja --mesh-* opcija
 
+        // Crno-crveni Gauss-Seidel/SOR umjesto Jacobija (izvan specifikacije; nije za mjerenja).
+        bool         redBlack = false;
+        float        omega = 1.0f;
+        bool         omegaGiven = false;
+
         // Bilo koja --export-* opcija ukljucuje izvoz (exportImplied), osim ako je izricito zadano --export off.
         int             exportSwitch = -1;  // -1 = nije zadano, 0 = off, 1 = on
         bool            exportImplied = false;
@@ -154,6 +159,10 @@ namespace {
             "  --mesh-up y|z                 osa 'gore' u modelu (podrazumijevano z)\n"
             "  --mesh-mode fraction|voxel    djelimicne stranice (podrazumijevano) ili obicna maska celija\n"
             "  --mesh-samples S              uzoraka po celiji po osi za udjele, neparan (podrazumijevano 3)\n"
+            "Rjesavac pritiska (izvan specifikacije, ne koristiti za poredjenje implementacija):\n"
+            "  --solver jacobi|rb            Jacobi (spec. 2.7, podrazumijevano) ili crno-crveni Gauss-Seidel/SOR\n"
+            "  --omega W                     faktor relaksacije za rb u [1, 2), npr. 1.7 (podrazumijevano 1.7); --K tada\n"
+            "                                znaci broj rb iteracija (30 rb ~ 80 Jacobijevih)\n"
             "  --info                        ispisi podatke o masini i buildu i izadji\n"
             "  --list-impl                   ispisi ugradjene implementacije i izadji\n"
             "Izvoz za ParaView:\n"
@@ -253,6 +262,17 @@ namespace {
                     const std::size_t sep = val.find('=');
                     if (sep == std::string::npos || sep == 0) { std::fprintf(stderr, "--set: oblik kljuc=vrijednost\n"); return 1; }
                     o.vizOverrides.emplace_back(val.substr(0, sep), val.substr(sep + 1));
+                }
+                else if (key == "--solver") {
+                    if (val == "rb" || val == "redblack") o.redBlack = true;
+                    else if (val == "jacobi") o.redBlack = false;
+                    else { std::fprintf(stderr, "--solver: jacobi ili rb\n"); return 1; }
+                }
+                else if (key == "--omega") {
+                    double w = 0.0;
+                    if (!toDouble(val, w) || w < 1.0 || w >= 2.0) { std::fprintf(stderr, "--omega: broj u [1, 2)\n"); return 1; }
+                    o.omega = static_cast<float>(w);
+                    o.omegaGiven = true;
                 }
                 else if (key == "--mesh") {
                     if (val.empty()) { std::fprintf(stderr, "--mesh: prazna putanja\n"); return 1; }
@@ -483,6 +503,14 @@ int main(int argc, char** argv) {
         }
         if (opt.tol) cfg.pressureToTolerance = true;
         if (opt.jacobiIters > 0) cfg.jacobiIters = opt.jacobiIters;
+        if (opt.omegaGiven && !opt.redBlack) {
+            std::fprintf(stderr, "--omega vrijedi samo uz --solver rb\n");
+            return kExitError;
+        }
+        if (opt.redBlack) {
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = opt.omegaGiven ? opt.omega : 1.7f;
+        }
         if (opt.viz) {
             applyVizSettings(cfg);
             for (const auto& [key, value] : opt.vizOverrides) {
@@ -507,6 +535,9 @@ int main(int argc, char** argv) {
         std::printf("FluidSim3D - implementacija: %s%s\n", opt.impl.c_str(), opt.viz ? " (--viz)" : "");
         std::printf("Scenarij %s | N = %d (h = %.5f m) | dt = %.4f s | rho = %.1f kg/m^3 | K = %d\n", cfg.name.c_str(), n,
             solver.grid().h(), cfg.dt, cfg.rho, cfg.jacobiIters);
+        if (cfg.pressureSolver == PressureSolver::RedBlack)
+            std::printf("Pritisak: crno-crveni SOR (omega = %.2f), %d iteracija - izvan specifikacije, ne za mjerenja\n",
+                cfg.sorOmega, cfg.jacobiIters);
         std::printf("Celije izvora: %zu | cvrste celije: %zu od %zu\n", solver.sourceCellCount(),
             solver.grid().solidCount(), solver.grid().cellCount());
         if (cfg.hasMesh) {

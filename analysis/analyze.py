@@ -52,7 +52,7 @@ def load_rows(quick: bool) -> pd.DataFrame:
     df["oznaka"] = df["oznaka"].fillna("")
     is_quick = df["oznaka"].str.startswith("quick")
     df = df[is_quick] if quick else df[~is_quick]
-    return df[(df["valjano"] == 1) & (df["viz"] == 0)].copy()
+    return df[(df["valjano"] == 1)] #& (df["viz"] == 0)].copy()
 
 
 def summarize(df: pd.DataFrame) -> pd.DataFrame:

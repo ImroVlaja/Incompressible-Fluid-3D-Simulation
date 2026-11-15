@@ -17,6 +17,11 @@ struct Sphere {
 
 enum class AdvectionScheme { SemiLagrange, MacCormack, BFECC };
 
+// Iteracija za pritisak. Spec. 2.7 propisuje Jacobijevu (isti posao u svim implementacijama, pa je
+// poredjenje serial/omp/gpu posten?). RedBlack je izvan specifikacije: Gauss-Seidel/SOR sa crno-crvenim
+// redoslijedom, u mjestu, koji konvergira znatno brze po iteraciji.
+enum class PressureSolver { Jacobi, RedBlack };
+
 // Nacin na koji se mreza prepreke prenosi na MAC mrezu.
 //   Voxel:    celija je cvrsta ako joj je centar unutar mreze (isto pravilo kao za kuglu u spec. 2.9)
 //   Fraction: svaka stranica dobije udio otvorene povrsine a u [0,1] (djelimicne stranice); divergencija
@@ -52,6 +57,8 @@ struct SimConfig {
     // true: iteracije do tolerance (provjera tacnosti), spec. 2.7
     bool  pressureToTolerance = false;
     int   maxPressureIters = 5000;
+    PressureSolver pressureSolver = PressureSolver::Jacobi;
+    float sorOmega = 1.0f;               // samo RedBlack: 1 = Gauss-Seidel, (1, 2) = SOR
 
     int   diagnosticsEvery = 10;  // 0 = iskljuceno
 

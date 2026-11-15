@@ -78,6 +78,9 @@ public:
     // Vraca broj iteracija.
     int  solvePressureToTolerance(float tol, int maxIters);
     void jacobiIteration();
+    // Jedna iteracija izabranog rjesavaca (Jacobi ili crno-crveni Gauss-Seidel/SOR, cfg.pressureSolver).
+    void pressureIteration();
+    void setPressureMethod(PressureSolver s, float omega) { cfg_.pressureSolver = s; cfg_.sorOmega = omega; }
     // Pritisak u zatvorenoj kutiji je odredjen do konstante (spec. 2.7).
     void subtractMeanPressure();
 
@@ -123,9 +126,13 @@ private:
     void buildObstacleMask();
     void buildInvDiag();
     void jacobiIterationFractions();
+    void redBlackSweep(int color);   // 0 = crvene (i+j+k paran), 1 = crne
     void buildSourceCells();
 
     void advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where, AdvectionScheme scheme);
+    bool buildActiveMask(const std::vector<float>& src);
+    template <Stagger Where>
+    void advectFieldT(const std::vector<float>& src, std::vector<float>& dst, AdvectionScheme scheme);
     void applyGaussianSource();
     void restoreTotal(const std::vector<float>& before, std::vector<float>& after);
 
@@ -161,6 +168,7 @@ private:
     TriMesh       mesh_;
     VoxelizeStats meshStats_;
     bool          maskBuilt_ = false;
+    std::vector<std::uint8_t> active_;   // maska celija u kojima skalar treba advektovati (buildActiveMask)
     std::vector<float> invDiag_;   // 1 / sum(a) po celijama (samo uz djelimicne stranice)
     int steps_ = 0;
     Diagnostics lastDiag_;
