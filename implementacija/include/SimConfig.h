@@ -3,7 +3,7 @@
 #include <string>
 
 // S5 (kap tinte) je samo za vizualizaciju i nije dio specifikacije.
-enum class ScenarioId { S0, S1, S2, S3, S4, S5 };
+enum class ScenarioId { S0, S1, S2, S3, S4, S5, S6, S7, S8, S9 };
 
 struct Sphere {
     double cx = 0.0, cy = 0.0, cz = 0.0;  // [m]
@@ -96,6 +96,8 @@ struct SimConfig {
         float  smokeRate = 0.0f;                 // [1/s]
         float  thetaRate = 0.0f;                 // [1/s], samo uz useTemperature
         float  inflowSpeed = 0.0f;               // [m/s], ciljna w u izvoru (negativno = prema dolje)
+        float  inflowU = 0.0f;                   // [m/s], ciljna u (po x) u izvoru
+        float  inflowV = 0.0f;                   // [m/s], ciljna v (po y) u izvoru
         float  noiseAmplitude = 0.0f;            // relativno, npr. 0.2 = +-20 %
         float  pulseAmplitude = 0.0f;            // relativno
         float  pulseFrequency = 0.0f;            // [Hz]

@@ -16,6 +16,10 @@ const char* scenarioName(ScenarioId id) {
         case ScenarioId::S3: return "S3";
         case ScenarioId::S4: return "S4";
         case ScenarioId::S5: return "S5";
+        case ScenarioId::S6: return "S6";
+        case ScenarioId::S7: return "S7";
+        case ScenarioId::S8: return "S8";
+        case ScenarioId::S9: return "S9";
     }
     return "?";
 }
@@ -30,6 +34,10 @@ ScenarioId parseScenario(const std::string& s) {
     if (t == "S3") return ScenarioId::S3;
     if (t == "S4") return ScenarioId::S4;
     if (t == "S5") return ScenarioId::S5;
+    if (t == "S6") return ScenarioId::S6;
+    if (t == "S7") return ScenarioId::S7;
+    if (t == "S8") return ScenarioId::S8;
+    if (t == "S9") return ScenarioId::S9;
     throw std::invalid_argument("Nepoznat scenarij: " + s);
 }
 
@@ -110,6 +118,155 @@ SimConfig makeScenario(ScenarioId id, int n) {
             cfg.source = Sphere{gs.cx, gs.cy, gs.cz, 3.0 * gs.sigma};
             break;
         }
+                           // S6: dvije ploce sa suprotnim prolazima (lijevo na z=0.35, desno na z=0.65): dim cik-cak.
+                   // baffles.obj je vec u koordinatama simulacije, pa je size 1.0 i centar 0.5.
+        case ScenarioId::S6: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.buoyancyB = 2.0f;
+            cfg.hasSource = true;
+            cfg.source = smokeSource;
+            cfg.hasMesh = true;
+            cfg.mesh.path = "models/baffles.obj";
+            cfg.mesh.cx = 0.5;
+            cfg.mesh.cy = 0.5;
+            cfg.mesh.cz = 0.5;
+            cfg.mesh.size = 1.0;
+            cfg.steps = 1200;
+            cfg.exportEvery = 5;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 8.0f;
+            cfg.conserveScalarMass = true;
+            auto& gs = cfg.gaussian;
+            gs.enabled = true;
+            gs.cx = cfg.source.cx + 0.02;
+            gs.cy = cfg.source.cy - 0.01;
+            gs.cz = cfg.source.cz;
+            gs.sigma = 0.04f;
+            gs.smokeRate = 10.0f;
+            gs.thetaRate = 0.0f;
+            gs.inflowSpeed = 0.3f;
+            gs.noiseAmplitude = 0.2f;
+            gs.pulseAmplitude = 0.6f;
+            gs.pulseFrequency = 1.0f;
+            break;
+        }
+
+                           // S7: kamp, normalna temperatura
+        case ScenarioId::S7: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.useTemperature = true;
+            cfg.alpha = 0.3f;
+            cfg.beta = 3.0f;
+            cfg.coolingK = 1.5f;
+            cfg.hasSource = true;
+            cfg.source = Sphere{ 0.5, 0.5, 0.12, 0.06 };   // logor; pomjeri sa --set cx/cy/cz
+            cfg.hasMesh = true;
+            cfg.mesh.path = "models/camp.obj";
+            cfg.mesh.cx = 0.5;
+            cfg.mesh.cy = 0.5;
+            cfg.mesh.cz = 0.5;
+            cfg.mesh.size = 0.95;
+            cfg.steps = 1000;
+            cfg.exportEvery = 5;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 8.0f;
+            cfg.conserveScalarMass = true;
+            auto& gs = cfg.gaussian;
+            gs.enabled = true;
+            gs.cx = cfg.source.cx + 0.02;
+            gs.cy = cfg.source.cy - 0.01;
+            gs.cz = cfg.source.cz;
+            gs.sigma = 0.03f;
+            gs.smokeRate = 10.0f;
+            gs.thetaRate = 10.0f;
+            gs.inflowSpeed = 0.3f;
+            gs.noiseAmplitude = 0.2f;
+            gs.pulseAmplitude = 0.6f;
+            gs.pulseFrequency = 1.0f;
+            break;
+        }
+
+                           // S8: isti kamp, ali slabiji termalni uzgon, tezi dim i jace hladjenje:
+                           // dim ostaje nize i sporije se die.
+        case ScenarioId::S8: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.useTemperature = true;
+            cfg.alpha = 0.5f;
+            cfg.beta = 1.5f;
+            cfg.coolingK = 3.0f;
+            cfg.hasSource = true;
+            cfg.source = Sphere{ 0.5, 0.5, 0.12, 0.06 };
+            cfg.hasMesh = true;
+            cfg.mesh.path = "models/camp.obj";
+            cfg.mesh.cx = 0.5;
+            cfg.mesh.cy = 0.5;
+            cfg.mesh.cz = 0.5;
+            cfg.mesh.size = 0.95;
+            cfg.steps = 1000;
+            cfg.exportEvery = 5;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 8.0f;
+            cfg.conserveScalarMass = true;
+            auto& gs = cfg.gaussian;
+            gs.enabled = true;
+            gs.cx = cfg.source.cx + 0.02;
+            gs.cy = cfg.source.cy - 0.01;
+            gs.cz = cfg.source.cz;
+            gs.sigma = 0.03f;
+            gs.smokeRate = 10.0f;
+            gs.thetaRate = 10.0f;
+            gs.inflowSpeed = 0.3f;
+            gs.noiseAmplitude = 0.2f;
+            gs.pulseAmplitude = 0.6f;
+            gs.pulseFrequency = 1.0f;
+            break;
+        }
+
+                           // S9: soba sa vratima; izvor je ispred vrata (inflowSpeed radi samo po osi z)
+        case ScenarioId::S9: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.useTemperature = true;
+            cfg.alpha = 0.3f;
+            cfg.beta = 3.0f;
+            cfg.coolingK = 1.0f;
+            cfg.hasSource = true;
+            cfg.source = Sphere{ 0.80, 0.15, 0.50, 0.05 };   // namjesti prema vratima
+            cfg.hasMesh = true;
+            cfg.mesh.path = "models/prostorija.stl";
+            cfg.mesh.cx = 0.5;
+            cfg.mesh.cy = 0.5;
+            cfg.mesh.cz = 0.5;
+            cfg.mesh.size = 0.95;
+            cfg.steps = 1000;
+            cfg.exportEvery = 5;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 8.0f;
+            cfg.conserveScalarMass = true;
+            auto& gs = cfg.gaussian;
+            gs.enabled = true;
+            gs.cx = cfg.source.cx + 0.02;
+            gs.cy = cfg.source.cy - 0.01;
+            gs.cz = cfg.source.cz;
+            gs.sigma = 0.03f;
+            gs.smokeRate = 10.0f;
+            gs.thetaRate = 10.0f;
+            gs.inflowSpeed = 0.1f;
+            gs.noiseAmplitude = 0.2f;
+            gs.pulseAmplitude = 0.6f;
+            gs.pulseFrequency = 1.0f;
+            gs.inflowSpeed = 0.0f;
+            gs.inflowU = 0.4f;   // prema +x; promijeni znak ili koristi inflowV zavisno od vrata
+            gs.inflowV = 0.0f;
+            break;
+        }
     }
     return cfg;
 }
@@ -184,6 +341,7 @@ bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& v
         {"pulseAmplitude", &gs.pulseAmplitude, nullptr}, {"pulseFrequency", &gs.pulseFrequency, nullptr},
         {"activeUntil", &gs.activeUntil, nullptr},
         {"cx", nullptr, &gs.cx}, {"cy", nullptr, &gs.cy}, {"cz", nullptr, &gs.cz},
+        {"inflowU", &gs.inflowU, nullptr}, {"inflowV", &gs.inflowV, nullptr},
     };
     for (const auto& f : fields) {
         if (key != f.name) continue;

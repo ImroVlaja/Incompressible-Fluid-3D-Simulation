@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -50,7 +51,10 @@ namespace {
         bool        listImpl = false;
 
         // Prepreka zadana trouglastom mrezom (izvan specifikacije; zamjenjuje kuglu u scenariju).
-        MeshObstacle mesh;
+        // --mesh zamjenjuje mrezu scenarija; --mesh-* opcije se pamte kao izmjene i primjenjuju
+        // na mrezu scenarija (S6-S9) ili na mrezu zadanu sa --mesh.
+        std::string  meshPath;
+        std::vector<std::function<void(MeshObstacle&)>> meshEdits;
         bool         meshGiven = false;         // --mesh
         bool         meshOptionsGiven = false;  // bilo koja --mesh-* opcija
 
@@ -135,10 +139,13 @@ namespace {
 
     void printUsage() {
         std::fprintf(stderr,
-            "Upotreba: fluid_serial [S0..S5] [N] [broj_koraka] [opcije]\n"
+            "Upotreba: fluid_serial [S0..S9] [N] [broj_koraka] [opcije]\n"
+            "Scenariji: S0-S4 iz specifikacije; samo za vizualizaciju (rade kao uz --viz):\n"
+            "  S5 kap tinte u vodi | S6 dvije prepreke (models/baffles.obj) | S7 kamp (models/camp.obj)\n"
+            "  S8 kamp, dim nize i sporije (models/camp.obj) | S9 soba sa vratima (models/room.obj)\n"
             "Simulacija i mjerenje:\n"
             "  --impl serial|omp|gpu         implementacija (ugradjeno: %s)\n"
-            "  --scenario S0..S5  --N N  --steps K   isto sto i pozicioni argumenti\n"
+            "  --scenario S0..S9  --N N  --steps K   isto sto i pozicioni argumenti\n"
             "  --K iteracije                 broj Jacobijevih iteracija (podrazumijevano 80)\n"
             "  --threads T                   broj niti (samo omp)\n"
             "  --schedule static|dynamic     raspored petlji (samo omp)\n"
@@ -153,6 +160,7 @@ namespace {
             "  --set kljuc=vrijednost        uz --viz: promijeni parametar izgleda (npr. vorticityEps=8, sigma=0.05)\n"
             "Prepreka zadana mrezom (zamjenjuje kuglu; radi uz bilo koji scenarij):\n"
             "  --mesh FAJL|builtin:IME       .stl (binarni/ASCII), .obj ili sphere|box|cylinder|cone|tree\n"
+            "                                (S6-S9 vec imaju svoj mesh; --mesh ga zamjenjuje, a --mesh-* opcije ga podesavaju)\n"
             "  --mesh-pos x,y,z              centar ogradjujuceg kvadra mreze [m] (podrazumijevano 0.5,0.5,0.5)\n"
             "  --mesh-size S                 najveca dimenzija mreze [m] (podrazumijevano 0.3)\n"
             "  --mesh-rotz STEPENI           rotacija oko ose z (podrazumijevano 0)\n"
@@ -177,7 +185,8 @@ namespace {
             "  tol | vtk | every=K | dir=PUTANJA   (stari oblik opcija)\n"
             "Primjeri:\n"
             "  fluid_serial S2 64 200 --export on --export-every 5 --export-fields c,solid\n"
-            "  fluid_serial --impl serial --scenario S1 --N 64 --steps 200 --warmup 10 --out rezultati.csv\n",
+            "  fluid_serial --impl serial --scenario S1 --N 64 --steps 200 --warmup 10 --out rezultati.csv\n"
+            "  fluid_serial S7 64 --export on --mesh-pos 0.5,0.5,0.2 --mesh-size 0.9 --mesh-up y --set cx=0.4\n",
             joined(kBuiltImpls).c_str(), VTKExporter::zlibAvailable() ? "zlib" : "none (zlib nije ugradjen)");
     }
 
@@ -276,35 +285,47 @@ namespace {
                 }
                 else if (key == "--mesh") {
                     if (val.empty()) { std::fprintf(stderr, "--mesh: prazna putanja\n"); return 1; }
-                    o.mesh.path = val;
+                    o.meshPath = val;
                     o.meshGiven = true;
                 }
                 else if (key == "--mesh-pos") {
-                    if (!parseTriple(val, o.mesh.cx, o.mesh.cy, o.mesh.cz)) { std::fprintf(stderr, "--mesh-pos: oblik x,y,z\n"); return 1; }
+                    double px = 0.0, py = 0.0, pz = 0.0;
+                    if (!parseTriple(val, px, py, pz)) { std::fprintf(stderr, "--mesh-pos: oblik x,y,z\n"); return 1; }
+                    o.meshEdits.push_back([=](MeshObstacle& m) { m.cx = px; m.cy = py; m.cz = pz; });
                     o.meshOptionsGiven = true;
                 }
                 else if (key == "--mesh-size") {
-                    if (!toDouble(val, o.mesh.size) || o.mesh.size <= 0.0 || o.mesh.size > 1.0) { std::fprintf(stderr, "--mesh-size: broj u (0, 1]\n"); return 1; }
+                    double s = 0.0;
+                    if (!toDouble(val, s) || s <= 0.0 || s > 1.0) { std::fprintf(stderr, "--mesh-size: broj u (0, 1]\n"); return 1; }
+                    o.meshEdits.push_back([=](MeshObstacle& m) { m.size = s; });
                     o.meshOptionsGiven = true;
                 }
                 else if (key == "--mesh-rotz") {
-                    if (!toDouble(val, o.mesh.rotZDeg)) { std::fprintf(stderr, "--mesh-rotz: ugao u stepenima\n"); return 1; }
+                    double r = 0.0;
+                    if (!toDouble(val, r)) { std::fprintf(stderr, "--mesh-rotz: ugao u stepenima\n"); return 1; }
+                    o.meshEdits.push_back([=](MeshObstacle& m) { m.rotZDeg = r; });
                     o.meshOptionsGiven = true;
                 }
                 else if (key == "--mesh-up") {
-                    if (val == "y") o.mesh.yUp = true;
-                    else if (val == "z") o.mesh.yUp = false;
+                    bool yUp = false;
+                    if (val == "y") yUp = true;
+                    else if (val == "z") yUp = false;
                     else { std::fprintf(stderr, "--mesh-up: y ili z\n"); return 1; }
+                    o.meshEdits.push_back([=](MeshObstacle& m) { m.yUp = yUp; });
                     o.meshOptionsGiven = true;
                 }
                 else if (key == "--mesh-mode") {
-                    if (val == "fraction") o.mesh.mode = MeshMode::Fraction;
-                    else if (val == "voxel") o.mesh.mode = MeshMode::Voxel;
+                    MeshMode md = MeshMode::Fraction;
+                    if (val == "fraction") md = MeshMode::Fraction;
+                    else if (val == "voxel") md = MeshMode::Voxel;
                     else { std::fprintf(stderr, "--mesh-mode: fraction ili voxel\n"); return 1; }
+                    o.meshEdits.push_back([=](MeshObstacle& m) { m.mode = md; });
                     o.meshOptionsGiven = true;
                 }
                 else if (key == "--mesh-samples") {
-                    if (!toInt(val, o.mesh.samples) || o.mesh.samples < 1 || o.mesh.samples > 9) { std::fprintf(stderr, "--mesh-samples: 1..9\n"); return 1; }
+                    int sm = 0;
+                    if (!toInt(val, sm) || sm < 1 || sm > 9) { std::fprintf(stderr, "--mesh-samples: 1..9\n"); return 1; }
+                    o.meshEdits.push_back([=](MeshObstacle& m) { m.samples = sm; });
                     o.meshOptionsGiven = true;
                 }
                 else if (key == "--export") {
@@ -484,14 +505,28 @@ int main(int argc, char** argv) {
         if (n < 2 || steps < 0) { printUsage(); return kExitError; }
 
         SimConfig cfg = makeScenario(id, n);
-        if (opt.meshOptionsGiven && !opt.meshGiven) {
-            std::fprintf(stderr, "--mesh-* opcije traze --mesh\n");
+
+        // Mreza prepreke: scenariji S6-S9 dolaze sa svojom mrezom (cfg.hasMesh), --mesh je zamjenjuje,
+        // a --mesh-* opcije podesavaju ono sto je na kraju izabrano.
+        if (opt.meshOptionsGiven && !opt.meshGiven && !cfg.hasMesh) {
+            std::fprintf(stderr, "--mesh-* opcije traze --mesh (scenarij %s nema svoju mrezu)\n", cfg.name.c_str());
             return kExitError;
         }
-        if (opt.meshGiven) {
+        if (opt.meshGiven || cfg.hasMesh) {
+            if (opt.meshGiven) {
+                cfg.mesh = MeshObstacle{};          // nova mreza: podrazumijevane vrijednosti
+                cfg.mesh.path = opt.meshPath;
+            }
+            for (const auto& edit : opt.meshEdits) edit(cfg.mesh);
             cfg.hasMesh = true;
-            cfg.hasObstacle = false;   // mreza zamjenjuje kuglu (S2)
-            cfg.mesh = opt.mesh;
+            cfg.hasObstacle = false;                // mreza zamjenjuje kuglu (S2)
+            const bool builtin = startsWith(cfg.mesh.path, "builtin:");
+            if (!builtin && !std::filesystem::exists(cfg.mesh.path)) {
+                std::fprintf(stderr,
+                    "Greska: mesh '%s' ne postoji (stavi ga u folder models ili zadaj drugi sa --mesh)\n",
+                    cfg.mesh.path.c_str());
+                return kExitError;
+            }
         }
         if (cfg.vizOnly && !opt.viz) {
             opt.viz = true;

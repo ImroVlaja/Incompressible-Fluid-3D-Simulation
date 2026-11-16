@@ -5,6 +5,11 @@ project(FluidSim3D
     DESCRIPTION "P10 - 3D simulacija nekompresibilnog fluida (Stable Fluids, MAC mreza)"
     LANGUAGES C CXX)
 
+if(MSVC)
+    add_compile_options(/Z7)
+    add_link_options(/DEBUG /OPT:REF /OPT:ICF)
+endif()
+
 option(FLUID_BUILD_TESTS "Prevedi GoogleTest testove (T1-T6)" ON)
 option(FLUID_WITH_ZLIB "zlib kompresija za binarni .vti izvoz (preuzima zlib 1.3.1, ~1 MB izvornog koda)" ON)
 

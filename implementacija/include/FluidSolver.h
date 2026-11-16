@@ -163,7 +163,7 @@ private:
     std::vector<float>  hat_, err_;
     std::vector<float>  cu_, cv_, cw_, ox_, oy_, oz_, om_;
     std::vector<std::size_t> sourceCells_;
-    std::vector<WeightedSample> gaussianCells_, gaussianFacesW_;
+    std::vector<WeightedSample> gaussianCells_, gaussianFacesW_, gaussianFacesU_, gaussianFacesV_;
     // Mreza prepreke: ucitava se u konstruktoru, a u masku/udjele pretvara jednom (maskBuilt_).
     TriMesh       mesh_;
     VoxelizeStats meshStats_;

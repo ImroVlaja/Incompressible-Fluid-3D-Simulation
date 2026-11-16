@@ -106,6 +106,8 @@ void FluidSolver::buildSourceCells() {
     sourceCells_.clear();
     gaussianCells_.clear();
     gaussianFacesW_.clear();
+    gaussianFacesU_.clear();
+    gaussianFacesV_.clear();
     if (!cfg_.hasSource) return;
 
     const int    n = grid_.n();
@@ -133,6 +135,22 @@ void FluidSolver::buildSourceCells() {
                     const double g = weight((i + 0.5) * h, (j + 0.5) * h, k * h);
                     if (g >= kMinWeight && !grid_.blockedW(i, j, k))
                         gaussianFacesW_.push_back({ grid_.idxW(i, j, k), i, j, k, static_cast<float>(g) });
+                }
+        // Stranice u (okomite na x): centar na (i h, (j + 0.5) h, (k + 0.5) h), i = 1..n-1
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j)
+                for (int i = 1; i < n; ++i) {
+                    const double g = weight(i * h, (j + 0.5) * h, (k + 0.5) * h);
+                    if (g >= kMinWeight && !grid_.blockedU(i, j, k))
+                        gaussianFacesU_.push_back({ grid_.idxU(i, j, k), i, j, k, static_cast<float>(g) });
+                }
+        // Stranice v (okomite na y): centar na ((i + 0.5) h, j h, (k + 0.5) h), j = 1..n-1
+        for (int k = 0; k < n; ++k)
+            for (int j = 1; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const double g = weight((i + 0.5) * h, j * h, (k + 0.5) * h);
+                    if (g >= kMinWeight && !grid_.blockedV(i, j, k))
+                        gaussianFacesV_.push_back({ grid_.idxV(i, j, k), i, j, k, static_cast<float>(g) });
                 }
         return;
     }
