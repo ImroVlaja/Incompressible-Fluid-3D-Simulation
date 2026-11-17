@@ -18,3 +18,13 @@ build\Release\fluid_serial.exe S2 64 400 --export on --export-every 5 --export-f
 ```
 
 Izvoz je podrazumijevano isključen. Opcije, formati (binarni/zlib `.vti` + `.pvd`, VTKHDF konverter), ParaView skripta i benchmark su opisani u [implementacija/EXPORT.md](implementacija/EXPORT.md).
+
+## S9: dim iz hodnika ulazi u sobu
+
+```powershell
+cd implementacija
+build\Release\fluid_serial.exe --scenario S9 --N 96 --export on
+```
+
+Prikaz u ParaView-u: `implementacija/src/paraview_room.py`; video bez ParaView-a: `python viz/render_room.py implementacija/output/fluid_S9_N96.pvd --video S9.mp4`.
+Detalji (model sobe, hodnik, parametri) su u [docs/pregled_uradjenog.md](docs/pregled_uradjenog.md#s9-dim-iz-hodnika-ulazi-u-sobu-faza-e).

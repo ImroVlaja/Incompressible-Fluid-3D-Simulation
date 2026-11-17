@@ -143,6 +143,27 @@ TEST(GaussianSource, InflowPushesWTowardTargetOnlyNearCenter) {
     EXPECT_EQ(g.w[g.idxW(2, 2, 20)], 0.0f);
 }
 
+// inflowU/inflowV se ranije nisu primjenjivali (izvor je mijenjao samo w i samo kad je inflowSpeed != 0).
+TEST(GaussianSource, HorizontalInflowPushesUAndV) {
+    SimConfig cfg = gaussianS1(32);
+    cfg.gaussian.inflowSpeed = 0.0f;
+    cfg.gaussian.inflowU = 0.5f;
+    cfg.gaussian.inflowV = -0.4f;
+    cfg.gaussian.noiseAmplitude = 0.0f;
+    FluidSolver s(cfg);
+    s.applySource();
+    const Grid3D& g = s.grid();
+    const auto [uLo, uHi] = std::minmax_element(g.u.begin(), g.u.end());
+    const auto [vLo, vHi] = std::minmax_element(g.v.begin(), g.v.end());
+    EXPECT_GT(*uHi, 0.25f);
+    EXPECT_LE(*uHi, 0.5f);
+    EXPECT_EQ(*uLo, 0.0f);
+    EXPECT_LT(*vLo, -0.2f);
+    EXPECT_GE(*vLo, -0.4f);
+    EXPECT_EQ(*vHi, 0.0f);
+    for (float w : g.w) EXPECT_EQ(w, 0.0f);   // cilj 0 za w: w se ne dira
+}
+
 TEST(GaussianSource, VizRunStaysValid) {
     for (ScenarioId id : {ScenarioId::S1, ScenarioId::S2, ScenarioId::S3}) {
         SimConfig cfg = makeScenario(id, 16);
@@ -197,4 +218,33 @@ TEST(S5InkDrop, InkStopsBeingAddedAndSinks) {
     // Poslije izvora tinta se samo prenosi; conserveScalarMass cuva kolicinu (do ogranicenja c <= 1).
     EXPECT_NEAR(total(), injected, injected * 1e-3);
     EXPECT_LT(centroidZ(), zStart - 0.02);   // tone; na 16^3 oko 4 cm za 0,3 s
+}
+
+// S9: hodnik i soba iz models/soba (tools/prepare_room.py). Mreza je vec u koordinatama simulacije.
+TEST(S9Room, SourceIsInCorridorAndDoorConnectsToRoom) {
+    SimConfig cfg = makeScenario(ScenarioId::S9, 48);
+    EXPECT_TRUE(cfg.vizOnly);
+    ASSERT_TRUE(cfg.hasMesh);
+    cfg.mesh.path = std::string(FLUID_SOURCE_DIR) + "/" + cfg.mesh.path;
+    FluidSolver s(cfg);
+    const Grid3D& g = s.grid();
+    auto cell = [&](double x, double y, double z) {
+        return g.isSolid(static_cast<int>(x * g.n()), static_cast<int>(y * g.n()), static_cast<int>(z * g.n()));
+    };
+    EXPECT_GT(s.sourceCellCount(), 0u);
+    EXPECT_LT(cfg.gaussian.cx, 0.194);           // izvor je u hodniku, lijevo od zida sa vratima
+    EXPECT_TRUE(cell(0.5, 0.3, 0.6));            // iznad plafona (z = 0.376) je sve cvrsto
+    EXPECT_FALSE(cell(0.5, 0.3, 0.2));           // soba
+    EXPECT_FALSE(cell(0.10, 0.70, 0.2));         // hodnik
+    // Zid sa vratima (x 0.194-0.212) je tanji od celije, pa se provjeravaju stranice u na x = 10/48 = 0.208:
+    // ispred vrata su zatvorene, u otvoru vrata (y 0.484-0.618, krilo je otvoreno prema sobi) otvorene.
+    auto wallFace = [&](double y, double z) {
+        return g.blockedU(10, static_cast<int>(y * g.n()), static_cast<int>(z * g.n()));
+    };
+    EXPECT_TRUE(wallFace(0.40, 0.2));
+    EXPECT_FALSE(wallFace(0.55, 0.2));
+    EXPECT_FALSE(wallFace(0.55, 0.34));          // resetka iznad krila vrata propusta dim
+    EXPECT_TRUE(cell(0.10, 0.30, 0.2));          // hodnik je zatvoren iza vrata
+    for (int i = 0; i < 40; ++i) s.step();
+    EXPECT_TRUE(s.computeDiagnostics().ok());
 }

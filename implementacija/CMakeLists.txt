@@ -109,6 +109,8 @@ if(FLUID_BUILD_TESTS)
     enable_testing()
     add_executable(test_solver tests/test_solver.cpp tests/test_bench.cpp tests/test_viz.cpp)
     target_link_libraries(test_solver PRIVATE fluid_core GTest::gtest_main)
+    # testovi koji citaju modele (models/...) ne zavise od radnog foldera ctest-a
+    target_compile_definitions(test_solver PRIVATE "FLUID_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
 
     include(GoogleTest)
     # Otkrivanje pri pokretanju ctest-a, ne odmah poslije linkovanja: na Windowsu antivirus zna

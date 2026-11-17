@@ -1,0 +1,598 @@
+{
+ "parts": [
+  {
+   "file": "Object_10.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_00.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_11.vtp",
+   "color": [
+    0.9,
+    0.9,
+    0.9
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_12.vtp",
+   "color": [
+    0.4209,
+    0.1819,
+    0.0
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_13.vtp",
+   "color": [
+    0.4209,
+    0.1819,
+    0.0
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_14.vtp",
+   "color": [
+    0.4209,
+    0.1819,
+    0.0
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_16.vtp",
+   "color": [
+    0.7206,
+    0.6767,
+    0.5802
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_17.vtp",
+   "color": [
+    0.7206,
+    0.6767,
+    0.5802
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_18.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_01.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_19.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_02.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_2.vtp",
+   "color": [
+    0.9,
+    0.9,
+    0.9
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_20.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_03.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_21.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_00.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_22.vtp",
+   "color": [
+    0.8995,
+    0.8664,
+    0.7833
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_23.vtp",
+   "color": [
+    0.9,
+    0.9,
+    0.9
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_24.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_04.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_25.vtp",
+   "color": [
+    0.9,
+    0.9,
+    0.9
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_26.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_05.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_27.vtp",
+   "color": [
+    0.9,
+    0.9,
+    0.9
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_28.vtp",
+   "color": [
+    0.4812,
+    0.4812,
+    0.4812
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_29.vtp",
+   "color": [
+    0.9,
+    0.9,
+    0.9
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_3.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_06.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_30.vtp",
+   "color": [
+    0.1951,
+    0.1951,
+    0.1951
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_31.vtp",
+   "color": [
+    0.3723,
+    0.292,
+    0.8137
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_32.vtp",
+   "color": [
+    0.8272,
+    0.8272,
+    0.8272
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_33.vtp",
+   "color": [
+    0.4209,
+    0.1819,
+    0.0
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_34.vtp",
+   "color": [
+    0.8383,
+    0.9035,
+    0.0
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_35.vtp",
+   "color": [
+    0.8383,
+    0.9035,
+    0.0
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_36.vtp",
+   "color": [
+    0.9,
+    0.9,
+    0.9
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_37.vtp",
+   "color": [
+    0.9,
+    0.9,
+    0.9
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_38.vtp",
+   "color": [
+    0.2997,
+    0.2997,
+    0.2997
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_39.vtp",
+   "color": [
+    0.5768,
+    0.5768,
+    0.5768
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_4.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_07.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_5.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_08.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_6.vtp",
+   "color": [
+    0.5297,
+    0.4812,
+    0.4812
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_7.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_03.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_8.vtp",
+   "color": [
+    0.3215,
+    0.1674,
+    0.0806
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "Object_9.vtp",
+   "color": [
+    0.3215,
+    0.1674,
+    0.0806
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "hodnik_pod.vtp",
+   "color": [
+    1,
+    1,
+    1
+   ],
+   "texture": "tex_06.jpg",
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "iza_sobe_pod.vtp",
+   "color": [
+    0.575,
+    0.575,
+    0.575
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "hodnik_zid_vanjski.vtp",
+   "color": [
+    0.8989,
+    0.8667,
+    0.7831
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "hodnik_zid_prednji.vtp",
+   "color": [
+    0.75,
+    0.82,
+    0.88
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 0.15
+  },
+  {
+   "file": "hodnik_zid_kraj.vtp",
+   "color": [
+    0.8989,
+    0.8667,
+    0.7831
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "hodnik_zid_desni.vtp",
+   "color": [
+    0.8989,
+    0.8667,
+    0.7831
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "ivica_0.vtp",
+   "color": [
+    0.575,
+    0.575,
+    0.575
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "ivica_1.vtp",
+   "color": [
+    0.575,
+    0.575,
+    0.575
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "ivica_2.vtp",
+   "color": [
+    0.575,
+    0.575,
+    0.575
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "ivica_3.vtp",
+   "color": [
+    0.575,
+    0.575,
+    0.575
+   ],
+   "texture": null,
+   "specular": 0.1,
+   "opacity": 1.0
+  },
+  {
+   "file": "kanta.vtp",
+   "color": [
+    0.22,
+    0.24,
+    0.26
+   ],
+   "texture": null,
+   "specular": 0.5,
+   "opacity": 1.0
+  },
+  {
+   "file": "kanta_zar.vtp",
+   "color": [
+    0.95,
+    0.35,
+    0.08
+   ],
+   "texture": null,
+   "specular": 0.0,
+   "opacity": 1.0
+  }
+ ],
+ "merged": {
+  "opaque": "soba.vtp",
+  "translucent": "soba_providno.vtp",
+  "translucent_color": [
+   0.75,
+   0.82,
+   0.88
+  ],
+  "translucent_opacity": 0.15,
+  "cells": {
+   "soba.vtp": 598188,
+   "soba_providno.vtp": 12
+  }
+ },
+ "model_units_per_meter": 72.14,
+ "ceiling_z": 0.3760742999722761,
+ "door": {
+  "lo": [
+   0.1941,
+   0.4839,
+   0.0
+  ],
+  "hi": [
+   0.2119,
+   0.6184,
+   0.3581
+  ]
+ },
+ "bin_top": [
+  0.097,
+  0.8194,
+  0.0762
+ ],
+ "corridor_x": [
+  0.0,
+  0.19406709176601059
+ ],
+ "corridor_y": [
+  0.4520377044635431,
+  1.0
+ ],
+ "camera": {
+  "position": [
+   0.4,
+   -1.05,
+   1.5
+  ],
+  "focal_point": [
+   0.57,
+   0.52,
+   0.06
+  ],
+  "view_angle": 34.0
+ },
+ "source": "Simple Sia's Room, EnyongSia (Sketchfab), CC-BY-4.0"
+}

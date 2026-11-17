@@ -198,13 +198,19 @@ void FluidSolver::applyGaussianSource() {
             g.theta[s.idx] = std::min(1.0f, g.theta[s.idx] + s.weight * thetaStep * noiseT);
         }
     }
-    if (gs.inflowSpeed == 0.0f) return;
-    // w se priblizava ciljnoj brzini srazmjerno tezini: u centru izvora skoro je postigne,
-    // na rubu je gotovo ne mijenja, pa na rubu izvora nema skoka brzine.
-    for (const WeightedSample& s : gaussianFacesW_) {
-        const float target = gs.inflowSpeed * (1.0f + gs.noiseAmplitude * hashSigned(s.i, s.j, s.k, steps_, gs.seed + 2u));
-        g.w[s.idx] += s.weight * (target - g.w[s.idx]);
-    }
+    // Komponenta brzine se priblizava ciljnoj srazmjerno tezini: u centru izvora skoro je postigne,
+    // na rubu je gotovo ne mijenja, pa na rubu izvora nema skoka brzine. Komponente sa ciljem 0 se ne
+    // diraju (inace bi izvor kocio strujanje kroz sebe); ranije se inflowU/inflowV nisu primjenjivali.
+    auto relax = [&](std::vector<float>& field, const std::vector<WeightedSample>& faces, float speed, unsigned salt) {
+        if (speed == 0.0f) return;
+        for (const WeightedSample& s : faces) {
+            const float target = speed * (1.0f + gs.noiseAmplitude * hashSigned(s.i, s.j, s.k, steps_, gs.seed + salt));
+            field[s.idx] += s.weight * (target - field[s.idx]);
+        }
+    };
+    relax(g.w, gaussianFacesW_, gs.inflowSpeed, 2u);
+    relax(g.u, gaussianFacesU_, gs.inflowU, 3u);
+    relax(g.v, gaussianFacesV_, gs.inflowV, 4u);
 }
 
 // Zid je nepropustan i bez trenja (spec. 2.9): nula je samo komponenta okomita na zid, tj.

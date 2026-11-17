@@ -228,43 +228,50 @@ SimConfig makeScenario(ScenarioId id, int n) {
             break;
         }
 
-                           // S9: soba sa vratima; izvor je ispred vrata (inflowSpeed radi samo po osi z)
+        // S9: hodnik i soba (models/soba, tools/prepare_room.py). Kanta sa dimom je na kraju hodnika,
+        // iza zadnjeg zida sobe; topao dim se digne do plafona hodnika, tece ispod plafona prema vratima,
+        // prelije kroz resetku iznad vrata i gornji dio vrata u sobu, pa se u sobi ponovo digne pod plafon.
+        // Mreza je vec u koordinatama simulacije (kutija [0,1]^3): plafon z = 0.376 m, sve iznad je cvrsto;
+        // otvor vrata x 0.194-0.212, y 0.484-0.618, z 0-0.358; vrh kante (0.097, 0.819, 0.076).
         case ScenarioId::S9: {
             cfg.vizOnly = true;
             cfg.rho = kRhoAir;
             cfg.useTemperature = true;
             cfg.alpha = 0.3f;
-            cfg.beta = 3.0f;
-            cfg.coolingK = 1.0f;
+            cfg.beta = 4.0f;
+            cfg.coolingK = 0.3f;        // sporo hladjenje: dim ostaje topao dok ne stigne u sobu
             cfg.hasSource = true;
-            cfg.source = Sphere{ 0.80, 0.15, 0.50, 0.05 };   // namjesti prema vratima
+            cfg.source = Sphere{ 0.097, 0.819, 0.106, 0.06 };
             cfg.hasMesh = true;
-            cfg.mesh.path = "models/prostorija.stl";
+            cfg.mesh.path = "models/soba/room_collision.obj";
             cfg.mesh.cx = 0.5;
             cfg.mesh.cy = 0.5;
             cfg.mesh.cz = 0.5;
-            cfg.mesh.size = 0.95;
-            cfg.steps = 1000;
+            cfg.mesh.size = 1.0;
+            cfg.steps = 2400;           // 12 s: dim stigne do vrata za ~2-3 s, zatim puni sobu
             cfg.exportEvery = 5;
+            // Dug, uzak hodnik: Jacobi sa 80 iteracija ne stigne prenijeti pritisak s kraja na kraj,
+            // pa je ovdje crno-crveni SOR (kao --solver rb; scenarij nije dio mjerenja).
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = 1.8f;
+            cfg.jacobiIters = 40;
             cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
             cfg.scalarAdvection = AdvectionScheme::MacCormack;
-            cfg.vorticityEps = 8.0f;
+            cfg.vorticityEps = 6.0f;
             cfg.conserveScalarMass = true;
             auto& gs = cfg.gaussian;
             gs.enabled = true;
-            gs.cx = cfg.source.cx + 0.02;
-            gs.cy = cfg.source.cy - 0.01;
+            gs.cx = cfg.source.cx;
+            gs.cy = cfg.source.cy;
             gs.cz = cfg.source.cz;
             gs.sigma = 0.03f;
-            gs.smokeRate = 10.0f;
-            gs.thetaRate = 10.0f;
-            gs.inflowSpeed = 0.1f;
+            gs.smokeRate = 12.0f;
+            gs.thetaRate = 12.0f;
+            gs.inflowSpeed = 0.35f;     // plamen gura dim naviso
             gs.noiseAmplitude = 0.2f;
-            gs.pulseAmplitude = 0.6f;
+            gs.pulseAmplitude = 0.4f;
             gs.pulseFrequency = 1.0f;
-            gs.inflowSpeed = 0.0f;
-            gs.inflowU = 0.4f;   // prema +x; promijeni znak ili koristi inflowV zavisno od vrata
-            gs.inflowV = 0.0f;
+            gs.seed = 9;
             break;
         }
     }

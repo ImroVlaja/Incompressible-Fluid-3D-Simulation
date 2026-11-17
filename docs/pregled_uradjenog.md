@@ -167,5 +167,79 @@ Konačna verzija je pokrenuta na 128³:
 ```
 cd implementacija
 build\Releaseluid_serial.exe --scenario S5 --N 128 --export on
-pvpython ..izender_scenario.py outputluid_S5_N128.pvd --video S5.avi
+pvpython ..iz
+ender_scenario.py outputluid_S5_N128.pvd --video S5.avi
 ```
+
+## S9: dim iz hodnika ulazi u sobu (faza E)
+
+Soba je zamijenjena modelom „Simple Sia's Room“ (EnyongSia, Sketchfab, CC-BY-4.0,
+[implementacija/models/soba/simple_sias_room.glb](../implementacija/models/soba/simple_sias_room.glb)).
+Lijevo od zida sa vratima je dodan hodnik; na njegovom kraju, iza zadnjeg zida sobe, stoji kanta iz
+koje izlazi topao dim. Dim se digne do plafona hodnika, ispuni gornji dio hodnika, prelije se kroz
+resetku iznad vrata i gornji dio otvora vrata u sobu i tamo se rasiri ispod plafona.
+
+### Kako je napravljeno
+
+[tools/prepare_room.py](../implementacija/tools/prepare_room.py) iz `.glb` pravi dvije stvari, obje
+vec u koordinatama simulacije (kutija [0,1]^3, z gore):
+
+| Izlaz | Za sta | Sadrzaj |
+|---|---|---|
+| `models/soba/room_collision.obj` | rjesavac (S9 ga ucitava sa size 1, centar 0,5) | zatvorene povrsi: plafon (sve iznad vrha zidova je cvrsto), zid sa vratima (otvor vrata i resetka iznad njih ostaju otvoreni), zadnji zid sa svim iza sobe, kraj hodnika, otvoreno krilo vrata, stolovi i polica (vokselizovani pa marching cubes), kanta |
+| `models/soba/visual/` | prikaz | jedan `.vtp` po dijelu modela sa normalama i teksturnim koordinatama, teksture (`.jpg`, najvise 1024 px), `scene.json` sa bojama, teksturama i kamerom; plus hodnik, kanta i zid na kraju hodnika (poluprovidan, da se vidi dim u hodniku) |
+
+- Soba je u modelu zaokrenuta za ~2,3° oko vertikale; skripta je poravna sa osama (orijentisani kvadar poda).
+- 1 jedinica modela ≈ 10 cm; stranica kutije je 72 jedinice, pa je soba u simulaciji 0,79 × 0,64 × 0,38 m.
+  Kutija mora biti kocka (rjesavac je N³), pa je ~70 % celija cvrsto (iznad plafona i iza sobe).
+- Mreza za rjesavac je zatvorena (provjereno: 0 otvorenih ivica); dijelovi se malo preklapaju da im se
+  vrhovi ne poklope, a namjestaj se vokselizuje zajedno.
+- Prednja i desna strana sobe nemaju zid ni u modelu ni u prikazu: tu su zidovi kutije simulacije.
+- Hodnik je zatvoren odmah iza vrata. Sa hodnikom cijelom duzinom kutije vecina dima je otisla u prednji
+  dio hodnika i za 10 s u sobu je uslo vrlo malo dima.
+
+### Parametri S9 ([SimConfig.cpp](../implementacija/src/SimConfig.cpp))
+
+Termalni uzgon kao u S3 (α = 0,3, β = 4, hladjenje 0,3 s⁻¹ da dim ostane topao do vrata), Gaussov izvor
+σ = 0,03 m iznad kante, brzina 0,35 m/s naviše, šum ±20 %, pulsiranje ±40 % na 1 Hz, MacCormack za dim,
+vorticity confinement ε = 6, 2400 koraka (12 s), izvoz svakih 5 koraka.
+Pritisak: crno-crveni SOR (ω = 1,8, 40 iteracija); dug i uzak hodnik je za Jacobija sa 80 iteracija
+predaleko (pritisak ne stigne s kraja na kraj hodnika).
+
+Usput je ispravljena greska u izvoru: `inflowU`/`inflowV` su postojali u konfiguraciji (stari S9 ih je
+koristio), ali se nisu primjenjivali; izvor je mijenjao samo w i samo kad je `inflowSpeed` ≠ 0
+(test `GaussianSource.HorizontalInflowPushesUAndV`). Test `SimConfig.ParseScenario` je ocekivao da S9 ne
+postoji; sad provjerava S10. Novi test `S9Room.SourceIsInCorridorAndDoorConnectsToRoom`.
+
+### Pokretanje i prikaz
+
+```
+cd implementacija
+build\Release\fluid_serial.exe --scenario S9 --N 96 --export on
+```
+
+- ParaView: `src/paraview_room.py` (Run Script). Soba je teksturisana mreza iz `models/soba/visual`, dim
+  bijeli poluprozirni slojevi (`SMOKE_MODE = "iso"`; `"volume"` je volumni prikaz, koji je na jednom
+  laptopu srusio ParaView sa GPU maperom, pa je tamo podrazumijevano `Ray Cast Only`), bez okvira kutije
+  (`SHOW_BOX = True` ga vraca) i bez plafona. Teksture su u ParaView-u 6.2 na tom laptopu takodje
+  srusile program („Hardware does not support the number of textures defined“), pa `prepare_room.py`
+  teksture uzorkuje u boje po vrhu (niz `rgb`; veliki trouglovi, npr. pod, se prvo podijele na ivice
+  ≤ 0,35 jedinica da se vide plocice). Upozorenje se javljalo i bez tekstura, pa skripta sada
+  podrazumijevano crta cijelu sobu kao jedan objekat (`soba.vtp`, `ROOM_MODE = "merged"`) i iskljucuje
+  depth peeling i FXAA (`SAFE_RENDERING = True`). Ako ni to ne pomogne: `paraview.exe --mesa`
+  (softversko crtanje, bez graficke kartice).
+- Lagani prikaz (podrazumijevan u `paraview_room.py`, `ROOM_MODE = "lagano"`): isti pristup kao
+  `scene_dnevna_lagana` u mesh grani, koja radi bez problema. `prepare_room.py` pravi i
+  `models/soba/lagano/*.stl`: ~26 neprozirnih binarnih STL-ova, svaki jedne boje (u zaglavlju `COLOR=r,g,b`;
+  za dijelove sa teksturom prosjek teksture), veliki dijelovi decimirani (fast-simplification), ukupno
+  ~15 000 trouglova umjesto ~600 000; bez tekstura i bez poluprovidnog zida. Dim je volumen na grafickoj
+  kartici (`VOLUME_MAPPER = "Smart"`), kao u `paraview_gui_lagano.py`.
+- Bez ParaView-a ili za video: `python ../viz/render_room.py output/fluid_S9_N96.pvd --video S9.mp4`
+  (treba `pip install vtk`; radi i sa `pvpython`). `--room-only` crta samo sobu, `--camera` i
+  `--density` mijenjaju kameru i gustinu dima.
+- Novi model sobe: `python tools/prepare_room.py drugi_model.glb` (treba numpy, trimesh, scipy,
+  scikit-image, pillow, vtk); mjere zidova i vrata na vrhu skripte su za ovaj model i za drugi se
+  moraju procitati ponovo.
+
+Trajanje (Linux, g++ -O3, jedna nit): 64³ ≈ 56 ms po koraku (2,3 min za 2400 koraka),
+96³ ≈ 185 ms po koraku (~7,5 min).
