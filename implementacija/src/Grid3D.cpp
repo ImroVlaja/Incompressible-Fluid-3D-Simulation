@@ -48,6 +48,18 @@ void Grid3D::allocFractions() {
         for (int i = 0; i < n_; ++i) aw[idxW(i, j, 0)] = aw[idxW(i, j, n_)] = 0.0f;
 }
 
+void Grid3D::fractionsFromMask() {
+    allocFractions();
+    for (int k = 0; k < n_; ++k)
+        for (int j = 0; j < n_; ++j)
+            for (int i = 0; i < n_; ++i) {
+                if (!solid[idxC(i, j, k)]) continue;
+                au[idxU(i, j, k)] = au[idxU(i + 1, j, k)] = 0.0f;
+                av[idxV(i, j, k)] = av[idxV(i, j + 1, k)] = 0.0f;
+                aw[idxW(i, j, k)] = aw[idxW(i, j, k + 1)] = 0.0f;
+            }
+}
+
 void Grid3D::clearFractions() {
     std::vector<float>().swap(au);
     std::vector<float>().swap(av);

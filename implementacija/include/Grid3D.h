@@ -52,9 +52,11 @@ public:
     // Udio otvorene povrsine stranice u [0, 1] (djelimicne stranice za prepreke zadane mrezom).
     // Prazni nizovi = obicna maska (voksel): stranica je otvorena ako nijedna susjedna celija nije cvrsta.
     // Kad su alocirani, a == 0 znaci zatvorenu stranicu (zid kutije, prepreka), a u (0, 1] otvorenu.
+    // FluidSolver ih uvijek alocira (fractionsFromMask za kuglu i voxel mrezu), pa pritisak ima jednu putanju.
     // Nikad nije 0 < a < minFraction; stranice uz cvrste celije su 0.
     bool hasFractions() const { return !au.empty(); }
     void allocFractions();   // sve unutrasnje stranice 1, zidovi kutije 0
+    void fractionsFromMask();   // udjeli iz maske solid: 0 uz zid kutije ili cvrstu celiju, inace 1
     void clearFractions();
     bool blockedU(int i, int j, int k) const {   // i u [0, N]
         return au.empty() ? (isSolid(i - 1, j, k) || isSolid(i, j, k)) : au[idxU(i, j, k)] <= 0.0f;

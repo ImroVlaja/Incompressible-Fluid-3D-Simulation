@@ -12,6 +12,7 @@ endif()
 
 option(FLUID_BUILD_TESTS "Prevedi GoogleTest testove (T1-T6)" ON)
 option(FLUID_WITH_ZLIB "zlib kompresija za binarni .vti izvoz (preuzima zlib 1.3.1, ~1 MB izvornog koda)" ON)
+option(FLUID_WITH_OPENMP "OpenMP implementacija (--impl omp); bez nje program ima samo serijsku" ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,6 +28,11 @@ add_library(fluid_core STATIC
     src/Grid3D.cpp
     src/SimConfig.cpp
     src/FluidSolver.cpp
+    src/Source.cpp
+    src/Advection.cpp
+    src/Forces.cpp
+    src/Pressure.cpp
+    src/Parallel.cpp
     src/VTKExporter.cpp
     src/RunInfo.cpp
     src/BenchCsv.cpp
@@ -92,8 +98,57 @@ else()
     target_compile_options(fluid_core PUBLIC -Wall -Wextra -Wpedantic)
 endif()
 
+# OpenMP (--impl omp). Isti kod sluzi i serijskoj verziji: petlje imaju klauzulu if(omp_), pa se uz
+# --impl serial izvrsavaju u jednoj niti (vidi include/Parallel.h).
+# MSVC: /openmp:llvm umjesto /openmp, jer /openmp podrzava samo OpenMP 2.0 (bez collapse, reduction(max:),
+# OMP_PROC_BIND/OMP_PLACES koje postavlja bench/run_benchmarks.py). Treba libomp140.x86_64.dll; kopira se
+# pored exe-a ispod, jer ga Windows nema uvijek u System32.
+set(FLUID_OPENMP_DLL "")
+if(FLUID_WITH_OPENMP)
+    if(MSVC)
+        target_compile_options(fluid_core PUBLIC /openmp:llvm)
+        # cl.exe je u VC/Tools/MSVC/<ver>/bin/Hostx64/x64; DLL je u VC/Redist/MSVC/<ver>/debug_nonredist/x64/...
+        get_filename_component(_vc_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        foreach(_i RANGE 5)
+            get_filename_component(_vc_dir "${_vc_dir}" DIRECTORY)
+        endforeach()
+        file(GLOB FLUID_OPENMP_DLL
+            "${_vc_dir}/Redist/MSVC/*/debug_nonredist/x64/Microsoft.VC*.OpenMP.LLVM/libomp140.x86_64.dll")
+        list(SORT FLUID_OPENMP_DLL)
+        list(REVERSE FLUID_OPENMP_DLL)
+        list(LENGTH FLUID_OPENMP_DLL _n)
+        if(_n GREATER 0)
+            list(GET FLUID_OPENMP_DLL 0 FLUID_OPENMP_DLL)
+        else()
+            set(FLUID_OPENMP_DLL "")
+            message(WARNING "libomp140.x86_64.dll nije nadjen u ${_vc_dir}/Redist; program ga trazi u PATH-u")
+        endif()
+    else()
+        find_package(OpenMP REQUIRED COMPONENTS CXX)
+        target_link_libraries(fluid_core PUBLIC OpenMP::OpenMP_CXX)
+    endif()
+    target_compile_definitions(fluid_core PUBLIC FLUID_HAVE_OPENMP=1)
+else()
+    target_compile_definitions(fluid_core PUBLIC FLUID_HAVE_OPENMP=0)
+    # #pragma omp bez OpenMP-a je samo nepoznata direktiva
+    if(MSVC)
+        target_compile_options(fluid_core PUBLIC /wd4068)
+    else()
+        target_compile_options(fluid_core PUBLIC -Wno-unknown-pragmas)
+    endif()
+endif()
+
+function(fluid_copy_openmp_dll target)
+    if(FLUID_OPENMP_DLL)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FLUID_OPENMP_DLL}" "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+    endif()
+endfunction()
+
 add_executable(fluid_serial src/main.cpp)
 target_link_libraries(fluid_serial PRIVATE fluid_core)
+fluid_copy_openmp_dll(fluid_serial)
 
 if(FLUID_BUILD_TESTS)
     include(FetchContent)
@@ -107,8 +162,9 @@ if(FLUID_BUILD_TESTS)
     FetchContent_MakeAvailable(googletest)
 
     enable_testing()
-    add_executable(test_solver tests/test_solver.cpp tests/test_bench.cpp tests/test_viz.cpp)
+    add_executable(test_solver tests/test_solver.cpp tests/test_bench.cpp tests/test_viz.cpp tests/test_omp.cpp)
     target_link_libraries(test_solver PRIVATE fluid_core GTest::gtest_main)
+    fluid_copy_openmp_dll(test_solver)
     # testovi koji citaju modele (models/...) ne zavise od radnog foldera ctest-a
     target_compile_definitions(test_solver PRIVATE "FLUID_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
 

@@ -15,7 +15,7 @@ struct Sphere {
     }
 };
 
-enum class AdvectionScheme { SemiLagrange, MacCormack, BFECC };
+enum class AdvectionScheme { SemiLagrange, MacCormack };
 
 // Iteracija za pritisak. Spec. 2.7 propisuje Jacobijevu (isti posao u svim implementacijama, pa je
 // poredjenje serial/omp/gpu posten?). RedBlack je izvan specifikacije: Gauss-Seidel/SOR sa crno-crvenim
@@ -79,7 +79,6 @@ struct SimConfig {
     // Izvan specifikacije (sve iskljuceno u S0-S4, ukljucuje se sa --viz).
     AdvectionScheme velocityAdvection = AdvectionScheme::SemiLagrange;
     AdvectionScheme scalarAdvection = AdvectionScheme::SemiLagrange;   // c i theta
-    bool            rk2Backtrace = false;
     float           vorticityEps = 0.0f;  // 0 = iskljuceno
     // Ni semi-Lagrange ni MacCormack ne cuvaju kolicinu dima (izmjereno u S5 na 32^3 za 200 koraka:
     // SL gubi oko 24 %, MacCormack dodaje 30-60 %), pa se c i theta poslije advekcije skaliraju
@@ -139,7 +138,7 @@ void applyVizSettings(SimConfig& cfg);
 
 // Promjena jednog parametra po imenu (--set kljuc=vrijednost uz --viz), za podesavanje izgleda
 // bez ponovnog prevodjenja. Kljucevi: vorticityEps, coolingK, buoyancyB, alpha, beta,
-// velocityAdvection/scalarAdvection (sl|maccormack|bfecc), gaussian (0/1), sigma, smokeRate,
+// velocityAdvection/scalarAdvection (sl|maccormack), gaussian (0/1), sigma, smokeRate,
 // thetaRate, inflowSpeed, inflowU, inflowV, noise, pulseAmplitude, pulseFrequency, activeUntil, cx, cy, cz,
 // rampTime, pulseInflow (0/1), jetLength, jetSpread, gustAmplitude, gustFrequency, wobbleAngle, wobbleFrequency,
 // smokeDecay, conserveMass (0/1).

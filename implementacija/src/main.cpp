@@ -14,6 +14,7 @@
 #include "FieldDump.h"
 #include "FluidSolver.h"
 #include "Mesh.h"
+#include "Parallel.h"
 #include "RunInfo.h"
 #include "SimConfig.h"
 #include "VTKExporter.h"
@@ -29,7 +30,9 @@ namespace {
     constexpr int kExitImplMissing = 3;
 
     const std::vector<std::string> kKnownImpls = { "serial", "omp", "gpu" };
-    const std::vector<std::string> kBuiltImpls = { "serial" };
+    // "omp" postoji kad je program preveden sa OpenMP-om (CMake FLUID_WITH_OPENMP, podrazumijevano ON).
+    const std::vector<std::string> kBuiltImpls =
+        openmpAvailable() ? std::vector<std::string>{ "serial", "omp" } : std::vector<std::string>{ "serial" };
 
     struct Options {
         std::string impl = "serial";
@@ -148,8 +151,8 @@ namespace {
             "  --impl serial|omp|gpu         implementacija (ugradjeno: %s)\n"
             "  --scenario S0..S11 --N N  --steps K   isto sto i pozicioni argumenti\n"
             "  --K iteracije                 broj Jacobijevih iteracija (podrazumijevano 80)\n"
-            "  --threads T                   broj niti (samo omp)\n"
-            "  --schedule static|dynamic     raspored petlji (samo omp)\n"
+            "  --threads T                   broj niti (samo omp; podrazumijevano sve logicke jezgre)\n"
+            "  --schedule static|dynamic     raspored petlji (samo omp; podrazumijevano static)\n"
             "  --wg AxBxC                    radna grupa, npr. 8x8x4 (samo gpu)\n"
             "  --warmup K                    K koraka zagrijavanja prije mjerenja (pa reset na pocetno stanje)\n"
             "  --out fajl.csv                dodaj red sa mjerenjem na kraj CSV-a (nikad ne prepisuje)\n"
@@ -168,8 +171,8 @@ namespace {
             "  --mesh-up y|z                 osa 'gore' u modelu (podrazumijevano z)\n"
             "  --mesh-mode fraction|voxel    djelimicne stranice (podrazumijevano) ili obicna maska celija\n"
             "  --mesh-samples S              uzoraka po celiji po osi za udjele, neparan (podrazumijevano 3)\n"
-            "Rjesavac pritiska (izvan specifikacije, ne koristiti za poredjenje implementacija):\n"
-            "  --solver jacobi|rb            Jacobi (spec. 2.7, podrazumijevano) ili crno-crveni Gauss-Seidel/SOR\n"
+            "Rjesavac pritiska:\n"
+            "  --solver jacobi|rb            Jacobi (v1.1, spec. 2.7, podrazumijevano) ili crveno-crni Gauss-Seidel/SOR (v2)\n"
             "  --omega W                     faktor relaksacije za rb u [1, 2), npr. 1.7 (podrazumijevano 1.7); --K tada\n"
             "                                znaci broj rb iteracija (30 rb ~ 80 Jacobijevih)\n"
             "  --info                        ispisi podatke o masini i buildu i izadji\n"
@@ -226,7 +229,7 @@ namespace {
                 else if (key == "--scenario") {
                     o.scenario = val;
                 }
-                else if (key == "--N" || key == "--n") {
+                else if (key == "--N") {
                     if (!toInt(val, o.n) || o.n < 2) { std::fprintf(stderr, "--N: cijeli broj >= 2\n"); return 1; }
                 }
                 else if (key == "--steps") {
@@ -337,13 +340,6 @@ namespace {
                 else if (key == "--export-format") {
                     if (val == "vti") o.ascii = false;
                     else if (val == "vti-ascii" || val == "ascii") o.ascii = true;
-                    else if (val == "vtkhdf") {
-                        std::fprintf(stderr,
-                            "--export-format vtkhdf: nije ugradjeno u C++ izvoz (trazilo bi biblioteku HDF5, a mjerenje\n"
-                            "u EXPORT.md pokazuje da binarni .vti vec uklanja usko grlo). Za jedan .vtkhdf fajl:\n"
-                            "  fluid_serial ... --export on   pa   python tools/vti_to_vtkhdf.py <dir>/fluid_<S>_N<n>.pvd\n");
-                        return 1;
-                    }
                     else { std::fprintf(stderr, "--export-format: vti ili vti-ascii\n"); return 1; }
                 }
                 else if (key == "--export-compress") {
@@ -420,6 +416,13 @@ namespace {
             return false;
         }
         if (o.impl == "serial") o.threads = "1";
+        if (o.impl == "omp") {
+            // Upisuje se stvarni broj niti i raspored, da red u CSV-u ne zavisi od OMP_NUM_THREADS/OMP_SCHEDULE.
+            if (o.threads.empty()) o.threads = std::to_string(maxThreadCount());
+            if (o.schedule.empty()) o.schedule = "static";
+            setThreadCount(std::stoi(o.threads));
+            setLoopSchedule(o.schedule);
+        }
         if (o.threads.empty()) o.threads = "-";
         if (o.schedule.empty()) o.schedule = "-";
         if (o.workGroup.empty()) o.workGroup = "-";
@@ -431,9 +434,9 @@ namespace {
         const BuildInfo   b = buildInfo();
         std::printf("masina=%s\ncpu=%s\njezgra_fizicka=%d\njezgra_logicka=%d\nram_gb=%.1f\ngpu=%s\nos=%s\n",
             m.hostname.c_str(), m.cpu.c_str(), m.physicalCores, m.logicalCores, m.ramGiB, m.gpu.c_str(), m.os.c_str());
-        std::printf("kompajler=%s\nflagovi=%s\nbuild_tip=%s\ngit_commit=%s\ngit_izmijenjeno=%d\nimplementacije=%s\n",
+        std::printf("kompajler=%s\nflagovi=%s\nbuild_tip=%s\ngit_commit=%s\ngit_izmijenjeno=%d\nimplementacije=%s\nomp_niti=%d\n",
             b.compiler.c_str(), b.flags.c_str(), b.buildType.c_str(), b.gitCommit.c_str(), b.gitDirty ? 1 : 0,
-            joined(kBuiltImpls).c_str());
+            joined(kBuiltImpls).c_str(), maxThreadCount());
     }
 
     const char* encodingName(VtkEncoding e) {
@@ -567,13 +570,17 @@ int main(int argc, char** argv) {
         for (int s : opt.dumpSteps)
             if (s > steps) { std::fprintf(stderr, "--dump: korak %d je veci od broja koraka %d\n", s, steps); return kExitError; }
         FluidSolver solver(cfg);
+        solver.setOpenMP(opt.impl == "omp");
 
-        std::printf("FluidSim3D - implementacija: %s%s\n", opt.impl.c_str(), opt.viz ? " (--viz)" : "");
+        std::printf("FluidSim3D - implementacija: %s%s", opt.impl.c_str(), opt.viz ? " (--viz)" : "");
+        if (opt.impl == "omp") std::printf(" | niti: %s | raspored: %s", opt.threads.c_str(), opt.schedule.c_str());
+        std::printf("\n");
         std::printf("Scenarij %s | N = %d (h = %.5f m) | dt = %.4f s | rho = %.1f kg/m^3 | K = %d\n", cfg.name.c_str(), n,
             solver.grid().h(), cfg.dt, cfg.rho, cfg.jacobiIters);
         if (cfg.pressureSolver == PressureSolver::RedBlack)
-            std::printf("Pritisak: crno-crveni SOR (omega = %.2f), %d iteracija - izvan specifikacije, ne za mjerenja\n",
-                cfg.sorOmega, cfg.jacobiIters);
+            std::printf("Pritisak: crveno-crni SOR (v2, omega = %.2f), %d iteracija\n", cfg.sorOmega, cfg.jacobiIters);
+        else
+            std::printf("Pritisak: Jacobi (v1.1), %d iteracija\n", cfg.jacobiIters);
         std::printf("Celije izvora: %zu | cvrste celije: %zu od %zu\n", solver.sourceCellCount(),
             solver.grid().solidCount(), solver.grid().cellCount());
         if (cfg.hasMesh) {
@@ -729,6 +736,8 @@ int main(int argc, char** argv) {
             r.impl = opt.impl;
             r.scenario = cfg.name;
             r.jacobiIters = cfg.pressureToTolerance ? 0 : cfg.jacobiIters;
+            r.solver = cfg.pressureSolver == PressureSolver::RedBlack ? "rb" : "jacobi";
+            r.omega = cfg.pressureSolver == PressureSolver::RedBlack ? cfg.sorOmega : 0.0;
             r.threads = opt.threads;
             r.schedule = opt.schedule;
             r.workGroup = opt.workGroup;

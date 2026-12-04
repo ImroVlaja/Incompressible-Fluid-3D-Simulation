@@ -30,7 +30,8 @@ PHASES = [("ms_izvor", "Izvor"), ("ms_advekcija", "Advekcija"), ("ms_sile", "Sil
           ("ms_divergencija", "Divergencija"), ("ms_pritisak", "Pritisak"), ("ms_projekcija", "Projekcija")]
 IMPL_NAMES = {"serial": "serijska", "omp": "OpenMP", "gpu": "GPU"}
 IMPL_COLORS = {"serial": "#4C72B0", "omp": "#DD8452", "gpu": "#55A868"}
-CONFIG_COLS = ["masina", "impl", "scenarij", "N", "koraci", "K", "niti", "raspored", "wg"]
+# rjesavac: jacobi (v1.1) ili rb (crveno-crni, v2); stariji CSV-ovi nemaju tu kolonu i mjereni su Jacobijem.
+CONFIG_COLS = ["masina", "impl", "scenarij", "N", "koraci", "K", "rjesavac", "niti", "raspored", "wg"]
 WAITING_OMP = "čeka OpenMP verziju"
 WAITING_GPU = "čeka GPU verziju"
 WAITING_BOTH = "čeka OpenMP/GPU verziju"
@@ -50,6 +51,9 @@ def load_rows(quick: bool) -> pd.DataFrame:
         return pd.DataFrame()
     df = pd.concat(frames, ignore_index=True)
     df["oznaka"] = df["oznaka"].fillna("")
+    if "rjesavac" not in df.columns:
+        df["rjesavac"] = "jacobi"
+    df["rjesavac"] = df["rjesavac"].fillna("jacobi")
     is_quick = df["oznaka"].str.startswith("quick")
     df = df[is_quick] if quick else df[~is_quick]
     return df[(df["valjano"] == 1)] #& (df["viz"] == 0)].copy()

@@ -51,7 +51,7 @@ const std::vector<std::string>& csvColumns() {
         std::vector<std::string> c = {
             "datum", "git_commit", "git_izmijenjeno", "masina", "cpu", "jezgra_fizicka", "jezgra_logicka",
             "ram_gb", "gpu", "os", "kompajler", "flagovi", "build_tip",
-            "impl", "scenarij", "N", "koraci", "K", "niti", "raspored", "wg", "zagrijavanje", "ponavljanje",
+            "impl", "scenarij", "N", "koraci", "K", "rjesavac", "omega", "niti", "raspored", "wg", "zagrijavanje", "ponavljanje",
             "oznaka", "viz",
         };
         for (const char* p : kPhaseColumns) c.push_back(p);
@@ -73,7 +73,7 @@ std::string csvLine(const RunRecord& r) {
         std::to_string(r.machine.physicalCores), std::to_string(r.machine.logicalCores), num(r.machine.ramGiB),
         r.machine.gpu, r.machine.os, r.build.compiler, r.build.flags, r.build.buildType,
         r.impl, r.scenario, std::to_string(r.n), std::to_string(r.steps), std::to_string(r.jacobiIters),
-        r.threads, r.schedule, r.workGroup, std::to_string(r.warmupSteps), std::to_string(r.repetition),
+        r.solver, num(r.omega), r.threads, r.schedule, r.workGroup, std::to_string(r.warmupSteps), std::to_string(r.repetition),
         r.tag, r.viz ? "1" : "0",
     };
     for (double ms : r.msPerStep) v.push_back(num(ms));

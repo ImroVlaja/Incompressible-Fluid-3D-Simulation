@@ -303,6 +303,11 @@ def main() -> int:
         csv_path = new_csv_path(machine_dir, args.quick)
 
     existing = read_rows(csv_path)
+    if existing and "rjesavac" not in existing[0]:
+        # Program od faze 0 (OpenMP infrastruktura) pise i kolone rjesavac/omega, pa odbija stari CSV.
+        print(f"{csv_path.name} je iz starije verzije programa (nema kolonu 'rjesavac'); "
+              f"pokreni bez --resume (novi CSV).", file=sys.stderr)
+        return 1
     done = {row_key(r["impl"], r["scenarij"], r["N"], r["niti"], r["raspored"], r["wg"], r["oznaka"],
                     r["ponavljanje"]) for r in existing}
     commits = {r["git_commit"] for r in existing}

@@ -9,9 +9,16 @@ dumps/
 viz/renders/
 .vs/
 *.obj
+# ...ali .obj modeli prepreka (S6-S9) nisu objektni fajlovi kompajlera i moraju biti u repou
+!implementacija/models/**/*.obj
 *.ilk
 *.pdb
 implementacija/output_*/
+# Izlaz programa i skripti (bench/run_viz.py, primjer iz --help)
+output/
+implementacija/rezultati.csv
+# VTune rezultati (vtune -r vt_...)
+vt_*/
 
 # Mjerenja: CSV, machine.json, grafike i summary.md se cuvaju; sirovi dumpovi i logovi su veliki,
 # a --quick pokretanja su samo provjera alata.

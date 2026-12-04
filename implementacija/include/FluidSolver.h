@@ -89,7 +89,7 @@ public:
     float interpolate(const std::vector<float>& f, Stagger where, Vec3 x) const;
     Vec3  velocityAt(Vec3 x) const;
 
-    // x - signedDt * u(x): +dt prati tacku unazad, -dt unaprijed (za MacCormack/BFECC).
+    // x - signedDt * u(x): +dt prati tacku unazad, -dt unaprijed (za MacCormack).
     Vec3  trace(Vec3 x, float signedDt) const;
 
     // Racuna i divergenciju, pa je maxAbsDivergence() nakon poziva azuran.
@@ -102,6 +102,11 @@ public:
     void resetPhaseTimes() { times_ = PhaseTimes{}; }
 
     const SimConfig& config() const { return cfg_; }
+
+    // OpenMP (--impl omp): paralelne petlje imaju klauzulu if(omp_), pa false = serijska implementacija.
+    // Broj niti i raspored postavlja program (Parallel.h: setThreadCount, setLoopSchedule).
+    void setOpenMP(bool on) { omp_ = on; }
+    bool openMP() const { return omp_; }
     Grid3D& grid() { return grid_; }
     const Grid3D& grid() const { return grid_; }
     const std::vector<float>& divergence() const { return div_; }
@@ -125,7 +130,6 @@ public:
 private:
     void buildObstacleMask();
     void buildInvDiag();
-    void jacobiIterationFractions();
     void redBlackSweep(int color);   // 0 = crvene (i+j+k paran), 1 = crne
     void buildSourceCells();
 
@@ -153,14 +157,15 @@ private:
     }
 
     SimConfig cfg_;
+    bool    omp_ = false;
     Grid3D  grid_;
     std::vector<float>  div_;
     std::vector<float>  pNew_;
     // Advekcija pise u druge bafere i na kraju ih zamijeni s poljima u grid_ (bez kopiranja),
     // jer svaka tacka mora citati polja s pocetka koraka.
     std::vector<float>  u2_, v2_, w2_, c2_, theta2_;
-    // Alociraju se tek kad su MacCormack/BFECC ili vorticity confinement ukljuceni.
-    std::vector<float>  hat_, err_;
+    // Alociraju se tek kad su MacCormack ili vorticity confinement ukljuceni.
+    std::vector<float>  hat_;
     std::vector<float>  cu_, cv_, cw_, ox_, oy_, oz_, om_;
     std::vector<std::size_t> sourceCells_;
     std::vector<WeightedSample> gaussianCells_, gaussianFacesW_, gaussianFacesU_, gaussianFacesV_;

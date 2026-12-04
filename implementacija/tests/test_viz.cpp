@@ -75,8 +75,9 @@ TEST(VizSettings, SetConfigValueChangesNamedParameter) {
     EXPECT_FLOAT_EQ(cfg.vorticityEps, 7.5f);
     EXPECT_TRUE(setConfigValue(cfg, "cx", "0.53", err));
     EXPECT_DOUBLE_EQ(cfg.gaussian.cx, 0.53);
-    EXPECT_TRUE(setConfigValue(cfg, "velocityAdvection", "bfecc", err));
-    EXPECT_EQ(cfg.velocityAdvection, AdvectionScheme::BFECC);
+    EXPECT_TRUE(setConfigValue(cfg, "velocityAdvection", "maccormack", err));
+    EXPECT_EQ(cfg.velocityAdvection, AdvectionScheme::MacCormack);
+    EXPECT_FALSE(setConfigValue(cfg, "velocityAdvection", "bfecc", err));   // uklonjeno (nije se koristilo)
     EXPECT_FALSE(setConfigValue(cfg, "nepostoji", "1", err));
     EXPECT_FALSE(setConfigValue(cfg, "sigma", "abc", err));
     EXPECT_FALSE(setConfigValue(cfg, "scalarAdvection", "x", err));

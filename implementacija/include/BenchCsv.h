@@ -17,7 +17,9 @@ struct RunRecord {
     std::string scenario;
     int         n = 0;
     int         steps = 0;      // stvarno izvrseni koraci
-    int         jacobiIters = 0;
+    int         jacobiIters = 0;   // K: broj iteracija pritiska (Jacobi ili crveno-crni), 0 = do tolerance
+    std::string solver = "jacobi"; // "jacobi" (v1.1) ili "rb" (crveno-crni Gauss-Seidel/SOR, v2)
+    double      omega = 0.0;       // SOR faktor (samo rb)
     std::string threads;        // "-" kad parametar ne vrijedi za implementaciju
     std::string schedule;
     std::string workGroup;

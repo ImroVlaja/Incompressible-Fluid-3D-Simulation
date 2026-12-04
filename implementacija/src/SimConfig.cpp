@@ -446,7 +446,6 @@ namespace {
 bool parseScheme(const std::string& v, AdvectionScheme& out) {
     if (v == "sl" || v == "semilagrange") out = AdvectionScheme::SemiLagrange;
     else if (v == "maccormack") out = AdvectionScheme::MacCormack;
-    else if (v == "bfecc") out = AdvectionScheme::BFECC;
     else return false;
     return true;
 }
@@ -456,7 +455,7 @@ bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& v
     if (key == "velocityAdvection" || key == "scalarAdvection") {
         AdvectionScheme s;
         if (!parseScheme(value, s)) {
-            error = key + ": sl, maccormack ili bfecc";
+            error = key + ": sl ili maccormack";
             return false;
         }
         (key == "velocityAdvection" ? cfg.velocityAdvection : cfg.scalarAdvection) = s;

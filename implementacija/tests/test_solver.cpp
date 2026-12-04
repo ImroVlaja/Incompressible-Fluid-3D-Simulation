@@ -397,13 +397,20 @@ TEST(Divergence, ZeroForZeroAndConstantField) {
     s.computeDivergence();
     EXPECT_EQ(s.maxAbsDivergence(), 0.0);
 
-    // Konstantno polje (bez primjene granica) ima d = 0 svuda.
+    // Konstantno polje (bez primjene granica) ima d = 0 u svakoj celiji koja ne dodiruje zid kutije.
+    // Stranice na zidu imaju udio otvorenosti 0 (zid je zatvoren), pa njihova brzina ne ulazi u d; u solveru
+    // je ta brzina ionako uvijek 0 (applyBoundaries prije divergencije), pa je to tacno formula (7).
     Grid3D& g = s.grid();
     std::fill(g.u.begin(), g.u.end(), 0.3f);
     std::fill(g.v.begin(), g.v.end(), -0.7f);
     std::fill(g.w.begin(), g.w.end(), 1.1f);
     s.computeDivergence();
-    EXPECT_NEAR(s.maxAbsDivergence(), 0.0, 1e-6);
+    const int n = g.n();
+    for (int k = 1; k < n - 1; ++k)
+        for (int j = 1; j < n - 1; ++j)
+            for (int i = 1; i < n - 1; ++i) EXPECT_NEAR(s.divergence()[g.idxC(i, j, k)], 0.0f, 1e-6f);
+    // uz zid x = 0: lijeva stranica je zatvorena, pa ostaje samo izlaz 0.3 m/s kroz desnu
+    EXPECT_NEAR(s.divergence()[g.idxC(0, 3, 3)], 0.3f / g.h(), 1e-4f);
 }
 
 // u = x, v = 2y, w = -0.5z  =>  div = 1 + 2 - 0.5 = 2.5 u svakoj celiji.
@@ -422,7 +429,10 @@ TEST(Divergence, LinearFieldGivesExactValue) {
             for (int i = 0; i < n; ++i) g.w[g.idxW(i, j, k)] = -0.5f * g.wPos(i, j, k).z;
 
     s.computeDivergence();
-    for (float d : s.divergence()) EXPECT_NEAR(d, 2.5f, 1e-4f);
+    // Celije uz zid kutije: brzina na zatvorenoj stranici zida ne ulazi u d (vidi test iznad).
+    for (int k = 1; k < n - 1; ++k)
+        for (int j = 1; j < n - 1; ++j)
+            for (int i = 1; i < n - 1; ++i) EXPECT_NEAR(s.divergence()[g.idxC(i, j, k)], 2.5f, 1e-4f);
 }
 
 // Primjer iz spec. 2.6: ulaz 0,3 m/s lijevo, izlaz 0,5 m/s desno -> d = 0,2/h > 0.
