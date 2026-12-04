@@ -139,13 +139,14 @@ namespace {
 
     void printUsage() {
         std::fprintf(stderr,
-            "Upotreba: fluid_serial [S0..S9] [N] [broj_koraka] [opcije]\n"
+            "Upotreba: fluid_serial [S0..S11] [N] [broj_koraka] [opcije]\n"
             "Scenariji: S0-S4 iz specifikacije; samo za vizualizaciju (rade kao uz --viz):\n"
             "  S5 kap tinte u vodi | S6 dvije prepreke (models/baffles.obj) | S7 kamp (models/camp.obj)\n"
             "  S8 kamp, dim nize i sporije (models/camp.obj) | S9 hodnik i soba (models/soba)\n"
+            "  S10 zmaj izdise dim kroz usta (models/zmaj.stl) | S11 cajnik, para iz sipke (models/cajnik.stl)\n"
             "Simulacija i mjerenje:\n"
             "  --impl serial|omp|gpu         implementacija (ugradjeno: %s)\n"
-            "  --scenario S0..S9  --N N  --steps K   isto sto i pozicioni argumenti\n"
+            "  --scenario S0..S11 --N N  --steps K   isto sto i pozicioni argumenti\n"
             "  --K iteracije                 broj Jacobijevih iteracija (podrazumijevano 80)\n"
             "  --threads T                   broj niti (samo omp)\n"
             "  --schedule static|dynamic     raspored petlji (samo omp)\n"

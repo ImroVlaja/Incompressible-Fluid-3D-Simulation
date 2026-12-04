@@ -289,7 +289,7 @@ if not SAFE_RENDERING:
     set_prop(view, "UseDepthPeeling", 1)            # poluprovidni slojevi dima i zid na kraju hodnika
     set_prop(view, "MaximumNumberOfPeels", 30)
     set_prop(view, "UseDepthPeelingForVolumes", 0)  # peeling + volumen zna srusiti ParaView
-set_prop(view, "EnableRenderOnInteraction", 0)
+set_prop(view, "EnableRenderOnInteraction", 1)
 
 scene = GetAnimationScene()
 scene.UpdateAnimationUsingDataTimeSteps()

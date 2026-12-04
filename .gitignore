@@ -7,6 +7,11 @@ __pycache__/
 *.vtkhdf
 dumps/
 viz/renders/
+.vs/
+*.obj
+*.ilk
+*.pdb
+implementacija/output_*/
 
 # Mjerenja: CSV, machine.json, grafike i summary.md se cuvaju; sirovi dumpovi i logovi su veliki,
 # a --quick pokretanja su samo provjera alata.
@@ -15,3 +20,6 @@ bench/results/*/logs/
 bench/results/*/*_quick*.csv
 bench/results/plots_quick/
 bench/results/summary_quick.md
+
+# VTune rezultati (lokalno, veliki)
+PRS/

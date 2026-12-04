@@ -28,3 +28,15 @@ build\Release\fluid_serial.exe --scenario S9 --N 96 --export on
 
 Prikaz u ParaView-u: `implementacija/src/paraview_room.py`; video bez ParaView-a: `python viz/render_room.py implementacija/output/fluid_S9_N96.pvd --video S9.mp4`.
 Detalji (model sobe, hodnik, parametri) su u [docs/pregled_uradjenog.md](docs/pregled_uradjenog.md#s9-dim-iz-hodnika-ulazi-u-sobu-faza-e).
+
+## S10 i S11: zmaj i čajnik
+
+```powershell
+cd implementacija
+build\Release\fluid_serial.exe S10 96 --export on --export-dir output/zmaj
+build\Release\fluid_serial.exe S11 96 --export on --export-dir output/cajnik
+```
+
+Prikaz u ParaView-u (obojen model + dim): `implementacija/src/paraview_zmaj_cajnik.py`; video bez ParaView-a:
+`python viz/render_zmaj_cajnik.py implementacija/output/zmaj/fluid_S10_N96.pvd --video zmaj.mp4`.
+Detalji su u [docs/scene_zmaj_cajnik.md](docs/scene_zmaj_cajnik.md).

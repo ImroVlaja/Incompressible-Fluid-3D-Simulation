@@ -6,6 +6,16 @@
 namespace {
 constexpr float kRhoAir   = 1.2f;     // [kg/m^3]
 constexpr float kRhoWater = 1000.0f;  // [kg/m^3]
+
+// Tacka iz koordinata fajla modela u koordinate simulacije. Modeli zmaj.stl i cajnik.stl su pripremljeni
+// (tools/prepare_zmaj_cajnik.py) tako da im je centar ogradjujuceg kvadra u ishodistu, najveca dimenzija 1,
+// a z je osa "gore"; buildPlacedMesh() ih tada postavlja kao p_sim = centar + size * p_fajl (rotZDeg = 0).
+struct Anchor {
+    double x, y, z;
+};
+Anchor placeAnchor(const MeshObstacle& m, double lx, double ly, double lz) {
+    return {m.cx + m.size * lx, m.cy + m.size * ly, m.cz + m.size * lz};
+}
 }  // namespace
 
 const char* scenarioName(ScenarioId id) {
@@ -20,6 +30,8 @@ const char* scenarioName(ScenarioId id) {
         case ScenarioId::S7: return "S7";
         case ScenarioId::S8: return "S8";
         case ScenarioId::S9: return "S9";
+        case ScenarioId::S10: return "S10";
+        case ScenarioId::S11: return "S11";
     }
     return "?";
 }
@@ -27,7 +39,7 @@ const char* scenarioName(ScenarioId id) {
 ScenarioId parseScenario(const std::string& s) {
     std::string t;
     for (char ch : s) t += static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-    if (t.size() == 1) t = "S" + t;
+    if (!t.empty() && std::isdigit(static_cast<unsigned char>(t[0]))) t = "S" + t;
     if (t == "S0") return ScenarioId::S0;
     if (t == "S1") return ScenarioId::S1;
     if (t == "S2") return ScenarioId::S2;
@@ -38,6 +50,8 @@ ScenarioId parseScenario(const std::string& s) {
     if (t == "S7") return ScenarioId::S7;
     if (t == "S8") return ScenarioId::S8;
     if (t == "S9") return ScenarioId::S9;
+    if (t == "S10") return ScenarioId::S10;
+    if (t == "S11") return ScenarioId::S11;
     throw std::invalid_argument("Nepoznat scenarij: " + s);
 }
 
@@ -274,6 +288,124 @@ SimConfig makeScenario(ScenarioId id, int n) {
             gs.seed = 9;
             break;
         }
+
+        // S10: zmaj (models/zmaj.stl, Stanford "xyzrgb_dragon") izdise dim kroz otvorena usta.
+        // Model je u fajlu zaokrenut za 45 stepeni oko z (tools/prepare_zmaj_cajnik.py): glava gleda prema uglu
+        // (+x, +y) kutije, pa ispred usta ima ~0.45 m slobodnog prostora iako je zmaj ~25 % veci nego ranije, a
+        // kamera skripti (sa strane +x, -y) ga vidi tacno iz profila.
+        // Izvor je na izlazu iz usta (izmedju vrhova vilica), a mlaz je usmjeren (jetLength): prvih 4 cm ciljna
+        // brzina (0.75 m/s) vazi duz ose usta, pa dim krene naprijed, zatim se siri, usporava i uzgon ga savije uvis (bez
+        // usmjerenog dijela je na N = 64 numericka difuzija mlaz za par cm pretvarala u loptu oko glave).
+        // Da pocetak mlaza ne bude ravna, jednolicna bijela cijev: dah ide u nepravilnim naletima (gustAmplitude,
+        // mijenja i kolicinu dima i brzinu), smjer mlaza se blago njise (wobbleAngle), a izvor je siri i rjedji
+        // (sigma 2.6 cm, smokeRate 28), pa jezgro nije zasiceno (c = 1) i naleti se vide. Dima je ~3x vise nego
+        // u prvobitnoj sceni. Temperatura theta se izvozi i sluzi za boju vatre u paraview_zmaj_cajnik.py.
+        case ScenarioId::S10: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.useTemperature = true;
+            cfg.alpha = 0.0f;           // dim ne tone: putanju odredjuju zamah mlaza i toplota
+            cfg.beta = 5.0f;
+            cfg.coolingK = 0.5f;
+            cfg.hasMesh = true;
+            cfg.mesh.path = "models/zmaj.stl";
+            cfg.mesh.size = 0.76;      // najveca dimenzija (dijagonalno postavljen); ranije 0.68 duz x
+            cfg.mesh.cx = 0.42;        // kvadar x 0.04 - 0.80
+            cfg.mesh.cy = 0.335;       // kvadar y 0.06 - 0.61
+            cfg.mesh.cz = 0.222;       // stopala pri z = 0.03
+            const Anchor mouth = placeAnchor(cfg.mesh, 0.30685, 0.25524, 0.06064);   // duboko u ustima
+            const double dirX = 0.70207, dirY = 0.70207, dirZ = -0.11915;   // osa usta (jedinicni vektor)
+            constexpr double kForward = 0.045;   // od sidra do izlaza iz usta [m]
+            const Anchor src{ mouth.x + kForward * dirX, mouth.y + kForward * dirY, mouth.z + kForward * dirZ };
+            cfg.hasSource = true;
+            cfg.source = Sphere{ src.x, src.y, src.z, 0.02 };
+            cfg.steps = 1400;          // 7 s
+            // Uska usta: crno-crveni SOR kao u S9 (Jacobi sa 80 iteracija slabo prenosi pritisak oko glave).
+            cfg.exportEvery = 5;
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = 1.8f;
+            cfg.jacobiIters = 40;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 14.0f;   // vrtlozi siroki mlaz poslije usmjerenog dijela
+            cfg.conserveScalarMass = true;
+            auto& gs = cfg.gaussian;
+            gs.enabled = true;
+            gs.cx = src.x;
+            gs.cy = src.y;
+            gs.cz = src.z;
+            gs.sigma = 0.026f;          // ranije 0.016 pa 0.022: siri izvor, obimniji dim
+            gs.smokeRate = 28.0f;       // ranije 40: jezgro mlaza vise nije zasiceno (c = 1), pa nije jednolicna cijev
+            gs.thetaRate = 24.0f;
+            constexpr double kSpeed = 1.25;                     // m/s duz ose usta (ranije 0.6)
+            gs.inflowU = static_cast<float>(kSpeed * dirX);
+            gs.inflowV = static_cast<float>(kSpeed * dirY);
+            gs.inflowSpeed = static_cast<float>(kSpeed * dirZ); // w
+            gs.jetLength = 0.04f;       // usmjereni dio mlaza [m] (ranije 0.10: dugacka ravna cijev)
+            gs.jetSpread = 3.0f;        // na kraju usmjerenog dijela je mlaz 4x siri
+            gs.noiseAmplitude = 0.25f;
+            gs.pulseAmplitude = 0.0f;   // umjesto pravilnog pulsa: nepravilni naleti
+            gs.gustAmplitude = 0.9f;    // dah u naletima (dim i brzina, 0 - 1.9x)
+            gs.gustFrequency = 1.2f;
+            gs.wobbleAngle = 0.4f;      // smjer mlaza se njise do ~20 stepeni
+            gs.wobbleFrequency = 0.8f;
+            gs.rampTime = 0.4f;
+            gs.seed = 10;
+            break;
+        }
+
+        // S11: cajnik (models/cajnik.stl, Utah teapot) i para koja izlazi iz otvora sipke.
+        // Sipka je na +x strani, otvor gleda gore i malo od tijela (osa sipke na vrhu).
+        // Para krece brzo ali glatko (rampTime 0.5 s), izlazi ~0.7 m/s u nepravilnim naletima, smjer joj se blago
+        // njise, a uzgon (beta 2.4, sporije hladjenje) je dize visoko kao pramen koji se uvija i siri, ne kao krut
+        // stub. Pare je ~1.5x vise nego ranije (smokeRate 60, sigma 2 cm).
+        case ScenarioId::S11: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.useTemperature = true;
+            cfg.alpha = 0.05f;          // para je skoro bez tezine: uzgon dolazi od temperature
+            cfg.beta = 2.4f;            // 5 je davalo krut stub, 1.8 prenizak pramen
+            cfg.coolingK = 0.7f;        // sporije hladjenje: para se dize vise
+            cfg.hasMesh = true;
+            cfg.mesh.path = "models/cajnik.stl";
+            cfg.mesh.size = 0.62;
+            cfg.mesh.cx = 0.35;        // rucka pri x = 0.04, otvor sipke pri x = 0.62
+            cfg.mesh.cy = 0.50;
+            cfg.mesh.cz = 0.182;       // dno pri z = 0.03
+            const Anchor spout = placeAnchor(cfg.mesh, 0.43255, 0.0, 0.13755);
+            const double dirX = 0.28735, dirZ = 0.95783;    // osa sipke na izlazu (jedinicni vektor u ravni x-z)
+            cfg.hasSource = true;
+            cfg.source = Sphere{ spout.x, spout.y, spout.z, 0.015 };
+            cfg.steps = 1400;
+            cfg.exportEvery = 5;
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = 1.8f;
+            cfg.jacobiIters = 40;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 12.0f;   // pramen se uvija i siri (16 je davalo sitne, ostre listove)
+            cfg.conserveScalarMass = true;
+            auto& gs = cfg.gaussian;
+            gs.enabled = true;
+            gs.cx = spout.x;
+            gs.cy = spout.y;
+            gs.cz = spout.z;
+            gs.sigma = 0.020f;
+            gs.smokeRate = 60.0f;       // ranije 45: vise pare
+            gs.thetaRate = 20.0f;
+            constexpr double kSpeed = 0.70;                     // 1.0 m/s je "pucalo" iz sipke, 0.45 - 0.55 je bilo sporo
+            gs.inflowSpeed = static_cast<float>(kSpeed * dirZ); // w
+            gs.inflowU = static_cast<float>(kSpeed * dirX);     // u
+            gs.noiseAmplitude = 0.4f;   // nemiran pramen (kljucanje je nepravilno)
+            gs.pulseAmplitude = 0.0f;
+            gs.gustAmplitude = 0.35f;   // nepravilni naleti (umjesto pravilnog pulsa)
+            gs.gustFrequency = 1.1f;
+            gs.wobbleAngle = 0.25f;     // zrak u sobi blago njise pramen
+            gs.wobbleFrequency = 0.45f;
+            gs.rampTime = 0.5f;         // ranije 1.2 s: para krene brze
+            gs.seed = 11;
+            break;
+        }
     }
     return cfg;
 }
@@ -349,6 +481,10 @@ bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& v
         {"activeUntil", &gs.activeUntil, nullptr},
         {"cx", nullptr, &gs.cx}, {"cy", nullptr, &gs.cy}, {"cz", nullptr, &gs.cz},
         {"inflowU", &gs.inflowU, nullptr}, {"inflowV", &gs.inflowV, nullptr},
+        {"rampTime", &gs.rampTime, nullptr}, {"smokeDecay", &cfg.smokeDecay, nullptr},
+        {"jetLength", &gs.jetLength, nullptr}, {"jetSpread", &gs.jetSpread, nullptr},
+        {"gustAmplitude", &gs.gustAmplitude, nullptr}, {"gustFrequency", &gs.gustFrequency, nullptr},
+        {"wobbleAngle", &gs.wobbleAngle, nullptr}, {"wobbleFrequency", &gs.wobbleFrequency, nullptr},
     };
     for (const auto& f : fields) {
         if (key != f.name) continue;
@@ -358,6 +494,10 @@ bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& v
     }
     if (key == "gaussian") {
         gs.enabled = v != 0.0;
+        return true;
+    }
+    if (key == "pulseInflow") {
+        gs.pulseInflow = v != 0.0;
         return true;
     }
     if (key == "conserveMass") {

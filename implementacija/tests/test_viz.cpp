@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <string>
+#include <vector>
 
 #include "FluidSolver.h"
 #include "HashNoise.h"
@@ -164,6 +166,113 @@ TEST(GaussianSource, HorizontalInflowPushesUAndV) {
     for (float w : g.w) EXPECT_EQ(w, 0.0f);   // cilj 0 za w: w se ne dira
 }
 
+// Postepeni start (S10, S11): u prvom koraku izvor ne dodaje ni dim ni brzinu.
+TEST(GaussianSource, RampTimeStartsFromZero) {
+    SimConfig cfg = gaussianS1(16);
+    cfg.gaussian.rampTime = 0.5f;
+    FluidSolver s(cfg);
+    s.applySource();   // t = 0
+    for (float c : s.grid().c) EXPECT_EQ(c, 0.0f);
+    for (float w : s.grid().w) EXPECT_EQ(w, 0.0f);
+    for (int i = 0; i < 20; ++i) s.step();
+    EXPECT_GT(std::accumulate(s.grid().c.begin(), s.grid().c.end(), 0.0), 0.0);
+}
+
+// pulseAmplitude > 1 uz pulseInflow (dah zmaja): u pauzi izmedju naleta izvor ne dodaje dim i ne gura brzinu,
+// a dim nikad ne postaje negativan.
+TEST(GaussianSource, PulseAboveOnePausesSmokeAndInflow) {
+    SimConfig cfg = gaussianS1(16);
+    cfg.gaussian.pulseAmplitude = 1.5f;
+    cfg.gaussian.pulseFrequency = 1.0f;
+    cfg.gaussian.pulseInflow = true;
+    FluidSolver s(cfg);
+    for (int i = 0; i < 150; ++i) s.step();     // t = 0.75 s: sin = -1, puls = max(0, 1 - 1.5) = 0
+    const std::vector<float> c0 = s.grid().c, w0 = s.grid().w;
+    s.applySource();
+    EXPECT_EQ(s.grid().c, c0);
+    EXPECT_EQ(s.grid().w, w0);
+    EXPECT_TRUE(s.computeDiagnostics().ok());
+}
+
+// Usmjereni mlaz (S10): ciljna brzina vazi i duz ose mlaza, daleko od Gaussovog oblaka; dim se ne siri tamo.
+TEST(GaussianSource, JetLengthPushesAlongAxisOnly) {
+    SimConfig cfg = gaussianS1(32);
+    cfg.gaussian.inflowSpeed = 0.5f;
+    cfg.gaussian.noiseAmplitude = 0.0f;
+    const int i = 16, j = 15, k = 10;          // stranica w na z = 0.31 m, ~0.16 m iznad izvora (z = 0.15)
+    FluidSolver plain(cfg);
+    plain.applySource();
+    EXPECT_EQ(plain.grid().w[plain.grid().idxW(i, j, k)], 0.0f);
+    cfg.gaussian.jetLength = 0.25f;
+    FluidSolver jet(cfg);
+    jet.applySource();
+    const Grid3D& g = jet.grid();
+    EXPECT_GT(g.w[g.idxW(i, j, k)], 0.02f);
+    EXPECT_EQ(g.w[g.idxW(i, j, 20)], 0.0f);    // iza kraja mlaza (z = 0.625 m) nista
+    EXPECT_EQ(g.w[g.idxW(3, 3, k)], 0.0f);     // daleko od ose nista
+    EXPECT_EQ(jet.sourceCellCount(), plain.sourceCellCount());   // dim samo oko izvora
+}
+
+// Nepravilni naleti (S10, S11): uz veliku amplitudu izvor u nekim trenucima miruje (faktor se odsijece na 0),
+// a dim nikad ne postaje negativan; korak u kojem miruje se nadje istom formulom kao u FluidSolver.cpp.
+TEST(GaussianSource, GustsCanPauseSourceAndNeverGoNegative) {
+    SimConfig cfg = gaussianS1(16);
+    cfg.gaussian.pulseAmplitude = 0.0f;
+    cfg.gaussian.gustAmplitude = 3.0f;
+    cfg.gaussian.gustFrequency = 1.0f;
+    int pause = -1;
+    for (int n = 1; n < 400 && pause < 0; ++n) {
+        const double ft = 6.283185307179586 * static_cast<double>(static_cast<float>(n) * cfg.dt);
+        const double sum = 0.55 * std::sin(ft) + 0.30 * std::sin(2.13 * ft + 1.7) + 0.15 * std::sin(4.37 * ft + 4.1);
+        if (1.0 + 3.0 * sum < -0.05) pause = n;
+    }
+    ASSERT_GT(pause, 0);
+    FluidSolver s(cfg);
+    for (int i = 0; i < pause; ++i) s.step();
+    const std::vector<float> c0 = s.grid().c, w0 = s.grid().w;
+    s.applySource();
+    EXPECT_EQ(s.grid().c, c0);
+    EXPECT_EQ(s.grid().w, w0);
+    for (float c : s.grid().c) EXPECT_GE(c, 0.0f);
+    EXPECT_TRUE(s.computeDiagnostics().ok());
+}
+
+// Njihanje mlaza: uz wobbleAngle > 0 izvor sa uspravnim mlazom zadaje i vodoravnu brzinu; bez njega ne.
+TEST(GaussianSource, WobbleTiltsInflowDirection) {
+    SimConfig cfg = gaussianS1(16);
+    cfg.gaussian.noiseAmplitude = 0.0f;
+    cfg.gaussian.wobbleAngle = 0.3f;
+    cfg.gaussian.wobbleFrequency = 1.0f;
+    auto horizontalAfterSource = [](const SimConfig& c) {
+        FluidSolver s(c);
+        for (int i = 0; i < 30; ++i) s.step();     // t = 0.15 s: nagib nije 0
+        std::fill(s.grid().u.begin(), s.grid().u.end(), 0.0f);
+        std::fill(s.grid().v.begin(), s.grid().v.end(), 0.0f);
+        s.applySource();
+        float m = 0.0f;
+        for (float x : s.grid().u) m = std::max(m, std::fabs(x));
+        for (float x : s.grid().v) m = std::max(m, std::fabs(x));
+        return m;
+    };
+    EXPECT_GT(horizontalAfterSource(cfg), 0.005f);
+    cfg.gaussian.wobbleAngle = 0.0f;
+    EXPECT_EQ(horizontalAfterSource(cfg), 0.0f);
+}
+
+TEST(SmokeDecay, FadesSmokeOnlyWhenEnabled) {
+    SimConfig cfg = makeScenario(ScenarioId::S0, 16);
+    cfg.smokeDecay = 2.0f;
+    FluidSolver a(cfg);
+    std::fill(a.grid().c.begin(), a.grid().c.end(), 0.5f);
+    a.applyForces();
+    for (float c : a.grid().c) EXPECT_FLOAT_EQ(c, 0.5f * (1.0f - 2.0f * cfg.dt));
+    cfg.smokeDecay = 0.0f;
+    FluidSolver b(cfg);
+    std::fill(b.grid().c.begin(), b.grid().c.end(), 0.5f);
+    b.applyForces();
+    for (float c : b.grid().c) EXPECT_EQ(c, 0.5f);
+}
+
 TEST(GaussianSource, VizRunStaysValid) {
     for (ScenarioId id : {ScenarioId::S1, ScenarioId::S2, ScenarioId::S3}) {
         SimConfig cfg = makeScenario(id, 16);
@@ -247,4 +356,37 @@ TEST(S9Room, SourceIsInCorridorAndDoorConnectsToRoom) {
     EXPECT_TRUE(cell(0.10, 0.30, 0.2));          // hodnik je zatvoren iza vrata
     for (int i = 0; i < 40; ++i) s.step();
     EXPECT_TRUE(s.computeDiagnostics().ok());
+}
+
+// S10 (zmaj) i S11 (cajnik): model stane u kutiju, izvor je u slobodnom prostoru, a kod zmaja je put iz izvora
+// duboko u ustima naprijed duz ose usta slobodan (dim moze izaci iz usta).
+TEST(S10S11, ModelFitsAndSourceIsInFreeSpace) {
+    for (ScenarioId id : {ScenarioId::S10, ScenarioId::S11}) {
+        SimConfig cfg = makeScenario(id, 64);
+        EXPECT_TRUE(cfg.vizOnly);
+        ASSERT_TRUE(cfg.hasMesh);
+        EXPECT_GT(cfg.gaussian.rampTime, 0.0f);
+        cfg.mesh.path = std::string(FLUID_SOURCE_DIR) + "/" + cfg.mesh.path;
+        FluidSolver s(cfg);
+        const Grid3D& g = s.grid();
+        auto solid = [&](double x, double y, double z) {
+            return g.isSolid(static_cast<int>(x * g.n()), static_cast<int>(y * g.n()), static_cast<int>(z * g.n()));
+        };
+        const auto& gs = cfg.gaussian;
+        EXPECT_GT(s.sourceCellCount(), 10u) << scenarioName(id);
+        EXPECT_FALSE(solid(gs.cx, gs.cy, gs.cz)) << scenarioName(id);
+        const MeshBounds b = s.obstacleMesh().bounds();
+        EXPECT_GT(std::min({b.lo.x, b.lo.y, b.lo.z}), 0.0) << scenarioName(id);
+        EXPECT_LT(std::max({b.hi.x, b.hi.y, b.hi.z}), 1.0) << scenarioName(id);
+        if (id == ScenarioId::S10) {
+            const double len = std::sqrt(gs.inflowU * gs.inflowU + gs.inflowV * gs.inflowV + gs.inflowSpeed * gs.inflowSpeed);
+            const double dx = gs.inflowU / len, dy = gs.inflowV / len, dz = gs.inflowSpeed / len;
+            for (double d : {0.03, 0.08, 0.15})
+                EXPECT_FALSE(solid(gs.cx + d * dx, gs.cy + d * dy, gs.cz + d * dz)) << "ispred usta " << d;
+            EXPECT_FALSE(cfg.gaussian.pulseInflow);   // kontinuiran izlazak dima, bez ispuhivanja
+            EXPECT_GT(cfg.gaussian.jetLength, 0.0f);
+        }
+        for (int i = 0; i < 20; ++i) s.step();
+        EXPECT_TRUE(s.computeDiagnostics().ok()) << scenarioName(id);
+    }
 }

@@ -58,7 +58,7 @@ def parse_args():
 
 
 def scenario_from_name(path):
-    m = re.search(r"fluid_(S\d)_N(\d+)", os.path.basename(path))
+    m = re.search(r"fluid_(S\d+)_N(\d+)", os.path.basename(path))
     return (m.group(1), int(m.group(2))) if m else (None, None)
 
 

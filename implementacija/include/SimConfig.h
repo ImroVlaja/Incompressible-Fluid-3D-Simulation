@@ -3,7 +3,7 @@
 #include <string>
 
 // S5 (kap tinte) je samo za vizualizaciju i nije dio specifikacije.
-enum class ScenarioId { S0, S1, S2, S3, S4, S5, S6, S7, S8, S9 };
+enum class ScenarioId { S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11 };
 
 struct Sphere {
     double cx = 0.0, cy = 0.0, cz = 0.0;  // [m]
@@ -102,8 +102,34 @@ struct SimConfig {
         float  pulseAmplitude = 0.0f;            // relativno
         float  pulseFrequency = 0.0f;            // [Hz]
         float  activeUntil = 1e30f;              // [s]; poslije toga izvor ne radi (kap tinte)
+        // Postepeni start: dotok dima, toplote i ciljna brzina rastu od 0 do punih vrijednosti glatko
+        // (smoothstep) za rampTime sekundi. 0 = iskljuceno (izvor radi punom snagom od prvog koraka).
+        float  rampTime = 0.0f;                  // [s]
+        // true: pulsiranje mijenja i ciljnu brzinu (dah u naletima), ne samo kolicinu dima i toplote.
+        bool   pulseInflow = false;
+        // Usmjereni mlaz (jetLength > 0): ciljna brzina se ne zadaje samo u Gaussovom oblaku oko izvora, nego i
+        // duz ose mlaza (smjer = (inflowU, inflowV, inflowSpeed)) na duzini jetLength; tezina opada od 1 na izvoru
+        // do 0 na kraju (kosinus), a sirina raste od sigma do sigma * (1 + jetSpread). Dim se i dalje dodaje samo
+        // oko izvora. Bez ovoga na gruboj mrezi (N = 64) numericka difuzija uzak mlaz za par cm pretvori u loptu.
+        float  jetLength = 0.0f;                 // [m]
+        float  jetSpread = 1.0f;
+        // Nepravilni naleti (gustAmplitude > 0): dotok dima, toplote i ciljna brzina se mnoze sa
+        //   max(0, 1 + A (0.55 sin(2 pi f t) + 0.30 sin(2 pi 2.13 f t + 1.7) + 0.15 sin(2 pi 4.37 f t + 4.1))).
+        // Tri nesamjerljive frekvencije: naleti nisu periodicni kao pulseAmplitude, pa mlaz dobije zadebljanja i
+        // vrtlozne prstenove razlicite velicine umjesto pravilne cijevi. Zavisi samo od vremena (uniform za GPU).
+        float  gustAmplitude = 0.0f;             // relativno
+        float  gustFrequency = 1.0f;             // [Hz], osnovna frekvencija
+        // Njihanje mlaza (wobbleAngle > 0): smjer ciljne brzine se sporo i nepravilno naginje od ose izvora
+        // (do ~wobbleAngle radijana, u dva okomita smjera razlicitim frekvencijama), kao dah ili para koju
+        // pomjera zrak u sobi. Velicina brzine ostaje ista; tada se zadaju sve tri komponente brzine.
+        float  wobbleAngle = 0.0f;               // [rad]
+        float  wobbleFrequency = 0.5f;           // [Hz]
         unsigned seed = 1;
     } gaussian;
+
+    // Blijedjenje dima: c *= (1 - smokeDecay * dt) u svakom koraku (para isparava, dim se razrijedi
+    // ispod vidljivosti). 0 = iskljuceno; ne vazi za scenarije iz specifikacije.
+    float smokeDecay = 0.0f;       // [1/s]
 };
 
 SimConfig makeScenario(ScenarioId id, int n);
@@ -114,11 +140,12 @@ void applyVizSettings(SimConfig& cfg);
 // Promjena jednog parametra po imenu (--set kljuc=vrijednost uz --viz), za podesavanje izgleda
 // bez ponovnog prevodjenja. Kljucevi: vorticityEps, coolingK, buoyancyB, alpha, beta,
 // velocityAdvection/scalarAdvection (sl|maccormack|bfecc), gaussian (0/1), sigma, smokeRate,
-// thetaRate, inflowSpeed, noise, pulseAmplitude, pulseFrequency, activeUntil, cx, cy, cz,
-// conserveMass (0/1).
+// thetaRate, inflowSpeed, inflowU, inflowV, noise, pulseAmplitude, pulseFrequency, activeUntil, cx, cy, cz,
+// rampTime, pulseInflow (0/1), jetLength, jetSpread, gustAmplitude, gustFrequency, wobbleAngle, wobbleFrequency,
+// smokeDecay, conserveMass (0/1).
 bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& value, std::string& error);
 
-// Prihvata "S0".."S5", "s1" ili "1"; baca std::invalid_argument.
+// Prihvata "S0".."S11", "s1" ili "1"; baca std::invalid_argument.
 ScenarioId parseScenario(const std::string& s);
 
 const char* scenarioName(ScenarioId id);
