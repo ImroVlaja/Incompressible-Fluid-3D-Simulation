@@ -10,7 +10,7 @@ svake tabele.
 | v1.1 | serijska, Jacobi za pritisak (K = 80) | početna verzija; spec. 2.7 |
 | v2 | serijska, crveno-crni Gauss-Seidel/SOR (`--solver rb --omega 1.8 --K 30`) | **glavna verzija za testove i mjerenja** |
 | v2 + faza 0 | jedna putanja za pritisak, podjela solvera po fazama, OpenMP infrastruktura | ovaj dokument |
-| v2 + OpenMP | `--impl omp` sa paralelnim petljama | faza 1 (u toku) |
+| v2 + OpenMP | `--impl omp` sa paralelnim petljama | faza 1: dio osobe A gotov (pritisak 3.6×), dio B u toku |
 
 GPU se još ne radi.
 
@@ -19,7 +19,7 @@ GPU se još ne radi.
 | Faza | Šta | Ko | Status |
 |---|---|---|---|
 | 0 | čišćenje, podjela `FluidSolver.cpp`, jedna putanja za pritisak, OpenMP infrastruktura, test serial = omp | — | ✅ 2026-12-05, ctest 162/162 |
-| 1 | paralelizacija petlji (tabela ispod) | A i B | ⏳ |
+| 1 | paralelizacija petlji (tabela ispod) | A i B | A ✅ 2026-12-05 (ctest 162/162, polja bit-identična); B ⏳ |
 | 2 | validacija E1 + mjerenja E3/E5 (oba računara, rb i jacobi) | A, B | ⏳ |
 | 3 | VTune (hotspots, memory access, threading) + izvještaj | treća osoba | ⏳ |
 
@@ -90,14 +90,14 @@ Poslije svakog kernela: build + `ctest --test-dir build -C Release -R OpenMP` mo
 
 | # | Osoba A: pritisak, sile, dijagnostika | Fajl | Status |
 |---|---|---|---|
-| A1 | `redBlackSweep`: svaka boja je jedna paralelna petlja (v2, prioritet) | Pressure.cpp | ⏳ |
-| A2 | `jacobiIteration` (v1.1) | Pressure.cpp | ⏳ |
-| A3 | `computeDivergence`, `projectVelocity` (3 petlje), `applyBoundaries` (3 petlje) | Pressure.cpp | ⏳ |
-| A4 | `subtractMeanPressure`: petlja oduzimanja (suma je već `sumSlices`) | Pressure.cpp | ⏳ |
-| A5 | `applyForces`: uzgon, hlađenje theta, blijeđenje dima | Forces.cpp | ⏳ |
-| A6 | `applyVorticityConfinement`: 4 petlje | Forces.cpp | ⏳ |
-| A7 | `computeDiagnostics`: max brzine, min/max dima, NaN po sloju pa spojiti (suma je već `sumSlices`) | FluidSolver.cpp | ⏳ |
-| A8 | napredno (E5): jedan `#pragma omp parallel` oko svih K iteracija (`omp for` + `omp single`), manje fork/join | Pressure.cpp | ⏳ |
+| A1 | `redBlackSweep`: svaka boja je jedna paralelna petlja (v2, prioritet) | Pressure.cpp | ✅ |
+| A2 | `jacobiIteration` (v1.1) | Pressure.cpp | ✅ |
+| A3 | `computeDivergence`, `projectVelocity` (3 petlje), `applyBoundaries` (3 petlje) | Pressure.cpp | ✅ |
+| A4 | `subtractMeanPressure`: petlja oduzimanja (suma je već `sumSlices`) | Pressure.cpp | ✅ |
+| A5 | `applyForces`: uzgon, hlađenje theta, blijeđenje dima | Forces.cpp | ✅ |
+| A6 | `applyVorticityConfinement`: 4 petlje | Forces.cpp | ✅ |
+| A7 | `computeDiagnostics`: max brzine, min/max dima, NaN po sloju pa spojiti (suma je već `sumSlices`) | FluidSolver.cpp | ✅ |
+| A8 | napredno (E5): jedan `#pragma omp parallel` oko svih K iteracija (`omp for` + `omp single`), manje fork/join | Pressure.cpp | ✅ |
 
 | # | Osoba B: advekcija i izvor | Fajl | Status |
 |---|---|---|---|
@@ -107,6 +107,48 @@ Poslije svakog kernela: build + `ctest --test-dir build -C Release -R OpenMP` mo
 | B4 | `restoreTotal`: petlja skaliranja (sume su već `sumSlices`) | Advection.cpp | ⏳ |
 | B5 | `applyGaussianSource`: petlje po `gaussianCells_` i `relax` (svaki uzorak ima svoj indeks) | Source.cpp | ⏳ |
 | B6 | E5 za advekciju: `static` ili `dynamic` (preskakanje praznih ćelija daje neravnomjeran posao po slojevima) | Advection.cpp | ⏳ |
+
+### Faza 1, osoba A: šta je urađeno (2026-12-05)
+
+| Funkcija | Kako je paralelizovano | Zašto je ispravno |
+|---|---|---|
+| `solvePressure` | **jedan** `#pragma omp parallel` oko svih K iteracija; unutra `jacobiIteration`/`redBlackSweep` imaju samo `#pragma omp for` (bez "parallel") | niti se pokreću jednom po koraku umjesto 2K puta; barijere na kraju `omp for` drže iteracije u redu |
+| `redBlackSweep` | `omp for` po k-slojevima; sloj računa `redBlackSlice` | unutar boje ćelija čita samo susjede druge boje (ne mijenjaju se) → nema zavisnosti; barijera prije druge boje |
+| `jacobiIteration` | `omp for` po k-slojevima (`jacobiSlice`), pa `omp single` za zamjenu bafera | čita `pOld`, piše `pNew`; zamjenu radi jedna nit, ostale čekaju na barijeri iza `single` |
+| `solvePressureToTolerance` | region po iteraciji (rezidual se računa između iteracija) | kao gore |
+| `computeDivergence` | `parallel for` po k | svaka ćelija piše svoj `div_` |
+| `maxAbsDivergence` | `reduction(max:)` | maksimum ne zavisi od redoslijeda |
+| `projectVelocity`, `applyBoundaries` | jedan region, tri `omp for nowait` (u, v, w) | tri petlje pišu različita polja |
+| `subtractMeanPressure` | suma preko `sumSlices` (faza 0), oduzimanje `parallel for` | — |
+| `applyForces` | region: uzgon `omp for` (sa barijerom), pa hlađenje i blijeđenje `omp for nowait` | barijera je obavezna: uzgon čita theta i c koje hlađenje/blijeđenje mijenjaju |
+| `applyVorticityConfinement` | jedan region, 6 petlji: 3 faze sa barijerom (brzina u centru → rotor → sila), 3 petlje dodavanja sile `nowait` | svaka faza čita susjede iz prethodne |
+| `computeDiagnostics` | `reduction(max/min/+)` za max brzine, min/max dima i broj NaN; suma dima `sumSlices` | sve deterministično |
+
+Provjera: ctest 162/162 (dva puna prolaza); polja za 12 konfiguracija (S1–S3 × jacobi/rb/viz+rb, S5, S9, S10, S2 sa
+drvetom) **bit-identična** serijskoj verziji za 2, 3 i 6 niti i za `dynamic`; serijska verzija bit-identična fazi 0.
+
+Usput: prva verzija (tijelo petlje direktno u `omp for`, Jacobi sa `collapse(2)`) je **serijski** bila sporija
+(rb +13 %, Jacobi +20 %). Rješenje: račun jednog sloja u običnoj funkciji (`jacobiSlice`, `redBlackSlice`) sa
+pokazivačima u lokalnim varijablama. Sada serijski nije sporiji od faze 0 (Jacobi je čak brži). Savjet za B je u
+`include/Parallel.h`.
+
+Mjerenje (i5-9500, N = 64, 60 koraka):
+
+| Konfiguracija | serijski | omp 1 | omp 2 | omp 4 | omp 6 | pritisak serijski → 6 niti |
+|---|---|---|---|---|---|---|
+| S1 viz rb [ms/korak] | 167.7 | 167.0 | 135.7 | 119.2 | **117.5** (1.43×) | 38.5 → 10.6 (**3.6×**) |
+| S1 rb | 135.8 | 135.0 | 115.4 | 104.6 | **103.6** (1.31×) | 38.6 → 10.4 (**3.7×**) |
+| S1 jacobi | 177.9 | 178.5 | 137.6 | 119.1 | **114.3** (1.56×) | 80.6 → 21.6 (**3.7×**) |
+
+Ostale faze A (S1 viz rb, 100 koraka, jedno pokretanje): sile + vorticity 24.4 → 6.5 ms (3.7×), projekcija +
+granice + divergencija 6.4 → 2.0 ms (3.3×).
+
+Zaključci:
+- Ukupno ubrzanje je samo 1.3–1.6×, jer je **advekcija (~90–100 ms, 60–70 % koraka) još serijska** (osoba B).
+  Po Amdahlu, kad advekcija skalira kao pritisak, S1 viz rb bi pao na ~40 ms (~4×).
+- Pritisak skoro ne dobija od 4 na 6 niti (11.5 → 10.6 ms). Hipoteza: memorijska propusnost (stencil čita p, au,
+  av, aw, invDiag i div, ~6 MB na 64³) ili neravnomjerna podjela 64 sloja na 6 niti (11/11/11/11/10/10). Provjeriti
+  VTune-om (memory access + threading) — zadatak za fazu 3.
 
 Serijski ostaje ono što se radi jednom: voxelizacija mreže, `buildSourceCells`, `buildInvDiag` i izvoz.
 

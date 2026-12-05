@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "MeshVoxelizer.h"
 #include "Parallel.h"
@@ -124,37 +125,45 @@ Diagnostics FluidSolver::computeDiagnostics() {
     Diagnostics   d;
     d.step = steps_;
 
-    std::size_t invalid = 0;
-
-    double maxSpeed = 0.0;
-    auto scanVelocity = [&](const std::vector<float>& f) {
-        for (float x : f) {
-            if (!std::isfinite(x)) { ++invalid; continue; }
-            const double a = std::fabs(static_cast<double>(x));
+    // OpenMP: maksimum, minimum i broj NaN/Inf ne zavise od redoslijeda obrade, pa su reduction(max/min/+)
+    // deterministicki (isti rezultat za bilo koji broj niti). Sabiranje dima nije, pa ono ide preko sumSlices.
+    long long invalid = 0;
+    double    maxSpeed = 0.0;
+    for (const std::vector<float>* f : { &g.u, &g.v, &g.w }) {
+        const float*         x = f->data();
+        const std::ptrdiff_t cnt = static_cast<std::ptrdiff_t>(f->size());
+#pragma omp parallel for schedule(static) reduction(max : maxSpeed) reduction(+ : invalid) if(omp_)
+        for (std::ptrdiff_t i = 0; i < cnt; ++i) {
+            if (!std::isfinite(x[i])) { ++invalid; continue; }
+            const double a = std::fabs(static_cast<double>(x[i]));
             if (a > maxSpeed) maxSpeed = a;
         }
-        };
-    scanVelocity(g.u);
-    scanVelocity(g.v);
-    scanVelocity(g.w);
-
-    auto countInvalid = [&](const std::vector<float>& f) {
-        for (float x : f)
-            if (!std::isfinite(x)) ++invalid;
-        };
-    countInvalid(g.p);
-    countInvalid(g.theta);
-
-    double cMin = 0.0, cMax = 0.0;
-    bool   first = true;
-    for (float x : g.c) {
-        if (!std::isfinite(x)) { ++invalid; continue; }
-        const double c = static_cast<double>(x);
-        if (first) { cMin = cMax = c; first = false; }
-        else { cMin = std::min(cMin, c); cMax = std::max(cMax, c); }
     }
-    // Suma po k-slojevima (sumSlices), da ne zavisi od broja niti. Min, max i broj NaN-ova ne zavise od
-    // redoslijeda, pa ih osoba A moze paralelizovati sa djelimicnim rezultatima po sloju.
+    for (const std::vector<float>* f : { &g.p, &g.theta }) {
+        const float*         x = f->data();
+        const std::ptrdiff_t cnt = static_cast<std::ptrdiff_t>(f->size());
+#pragma omp parallel for schedule(static) reduction(+ : invalid) if(omp_)
+        for (std::ptrdiff_t i = 0; i < cnt; ++i)
+            if (!std::isfinite(x[i])) ++invalid;
+    }
+
+    // Min i max dima samo po konacnim vrijednostima; ako ih nema, ostaju 0 (kao ranije).
+    double    cMin = std::numeric_limits<double>::infinity(), cMax = -std::numeric_limits<double>::infinity();
+    long long finite = 0;
+    {
+        const float*         x = g.c.data();
+        const std::ptrdiff_t cnt = static_cast<std::ptrdiff_t>(g.c.size());
+#pragma omp parallel for schedule(static) reduction(min : cMin) reduction(max : cMax) reduction(+ : invalid, finite) if(omp_)
+        for (std::ptrdiff_t i = 0; i < cnt; ++i) {
+            if (!std::isfinite(x[i])) { ++invalid; continue; }
+            const double c = static_cast<double>(x[i]);
+            ++finite;
+            cMin = std::min(cMin, c);
+            cMax = std::max(cMax, c);
+        }
+    }
+    if (finite == 0) cMin = cMax = 0.0;
+    // Suma po k-slojevima (sumSlices), da ne zavisi od broja niti.
     const std::size_t slice = static_cast<std::size_t>(g.n()) * g.n();
     const double sum = sumSlices(g.n(), omp_, [&](int k) {
         double s = 0.0;
@@ -171,7 +180,7 @@ Diagnostics FluidSolver::computeDiagnostics() {
     d.smokeMin = cMin;
     d.smokeMax = cMax;
     d.smokeInRange = cMin >= -Diagnostics::kRangeTol && cMax <= 1.0 + Diagnostics::kRangeTol;
-    d.invalidCount = invalid;
+    d.invalidCount = static_cast<std::size_t>(invalid);
 
     computeDivergence();
     d.maxDivergence = maxAbsDivergence();

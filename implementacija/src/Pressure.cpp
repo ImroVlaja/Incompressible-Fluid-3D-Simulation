@@ -8,24 +8,32 @@
 
 // Zid je nepropustan i bez trenja (spec. 2.9): nula je samo komponenta okomita na zid, tj.
 // brzina na stranici kojoj je bar jedna od dvije susjedne celije cvrsta.
+// OpenMP: jedan paralelni region i tri petlje sa nowait. Petlje pisu razlicita polja (u, v, w) i citaju samo
+// udjele stranica, pa nit koja zavrsi u ne mora cekati ostale prije v; barijera je tek na kraju regiona.
 void FluidSolver::applyBoundaries() {
     Grid3D& g = grid_;
     const int n = g.n();
 
-    for (int k = 0; k < n; ++k)
-        for (int j = 0; j < n; ++j)
-            for (int i = 0; i <= n; ++i)
-                if (g.blockedU(i, j, k)) g.u[g.idxU(i, j, k)] = 0.0f;
+#pragma omp parallel if(omp_)
+    {
+#pragma omp for schedule(runtime) nowait
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i <= n; ++i)
+                    if (g.blockedU(i, j, k)) g.u[g.idxU(i, j, k)] = 0.0f;
 
-    for (int k = 0; k < n; ++k)
-        for (int j = 0; j <= n; ++j)
-            for (int i = 0; i < n; ++i)
-                if (g.blockedV(i, j, k)) g.v[g.idxV(i, j, k)] = 0.0f;
+#pragma omp for schedule(runtime) nowait
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j <= n; ++j)
+                for (int i = 0; i < n; ++i)
+                    if (g.blockedV(i, j, k)) g.v[g.idxV(i, j, k)] = 0.0f;
 
-    for (int k = 0; k <= n; ++k)
-        for (int j = 0; j < n; ++j)
-            for (int i = 0; i < n; ++i)
-                if (g.blockedW(i, j, k)) g.w[g.idxW(i, j, k)] = 0.0f;
+#pragma omp for schedule(runtime) nowait
+        for (int k = 0; k <= n; ++k)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i)
+                    if (g.blockedW(i, j, k)) g.w[g.idxW(i, j, k)] = 0.0f;
+    }
 }
 
 // Formula (7): d = [(u_{i+1} - u_i) + (v_{j+1} - v_j) + (w_{k+1} - w_k)] / h, sa udjelima otvorenosti
@@ -37,6 +45,8 @@ void FluidSolver::computeDivergence() {
     const int     n = g.n();
     const float   invH = 1.0f / g.h();
 
+    // Svaka celija pise samo svoj div_[idx] i cita brzine sa svojih stranica.
+#pragma omp parallel for schedule(runtime) if(omp_)
     for (int k = 0; k < n; ++k)
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i) {
@@ -55,38 +65,44 @@ void FluidSolver::computeDivergence() {
             }
 }
 
+// reduction(max:) je deterministicka: maksimum ne zavisi od redoslijeda (za razliku od sume).
 double FluidSolver::maxAbsDivergence() const {
     double m = 0.0;
-    for (std::size_t idx = 0; idx < div_.size(); ++idx)
+    const std::ptrdiff_t cells = static_cast<std::ptrdiff_t>(div_.size());
+#pragma omp parallel for schedule(static) reduction(max : m) if(omp_)
+    for (std::ptrdiff_t idx = 0; idx < cells; ++idx)
         if (!grid_.solid[idx]) m = std::max(m, std::abs(static_cast<double>(div_[idx])));
     return m;
 }
 
-// Jacobi (v1.1). Formula (8) sa udjelima otvorenosti stranica (djelimicne stranice, Batty i dr. 2007):
-//   sum_f a_f (p_f - p) = (rho h^2 / dt) d,   d = sum(a u po stranicama) / h
-//   p_novo = [sum a_f p_f - (rho h^2 / dt) d] / sum a_f
-// Za a iz {0, 1} (prepreka bez mreze, Grid3D::fractionsFromMask) to je tacno formula (8): sum a_f je broj
-// fluidnih susjeda, pa je uslov da kroz zid nema protoka ugradjen (Bridson 2007, pogl. 4). Ista putanja za
-// sve prepreke: 1 / sum a_f je unaprijed izracunat (invDiag_), pa u petlji nema brojanja susjeda ni provjera
-// granica kutije (ranija verzija sa maskom celija je bila ~2x sporija).
-// Stranica sa a > 0 uvijek ima fluidnog susjeda unutar kutije (zidovi i cvrste celije imaju a = 0), pa je
-// pristup pOld[idx +- 1] siguran.
-void FluidSolver::jacobiIteration() {
-    const Grid3D& g = grid_;
-    const int     n = g.n();
-    const float   h = g.h();
-    const float   coef = cfg_.rho * h * h / cfg_.dt;
-    const float* pOld = g.p.data();
-    const float* au = g.au.data();
-    const float* av = g.av.data();
-    const float* aw = g.aw.data();
-    const float* invDiag = invDiag_.data();
-    const float* div = div_.data();
-    float* pNew = pNew_.data();
-    const std::size_t nn = static_cast<std::size_t>(n) * n;
-    const std::size_t sn = static_cast<std::size_t>(n);
+namespace {
+    // Jedan k-sloj Jacobija i crveno-crnog racuna obicna funkcija sa argumentima (pokazivaci, n, koeficijent),
+    // a "omp for" samo dijeli slojeve medju nitima. Kad je isti kod pisan direktno u tijelu "omp for",
+    // kompajler ga premjesti u posebnu funkciju kojoj sve vrijednosti stizu kroz zajednicku strukturu, pa ih
+    // losije optimizuje: serijski crveno-crni je tako bio ~13 % sporiji, a Jacobi sa collapse(2) ~20 %
+    // (izmjereno na i5-9500, N = 64).
+    struct PressureStencil {
+        const float* au;
+        const float* av;
+        const float* aw;
+        const float* invDiag;
+        const float* div;
+        int          n;
+        float        coef;    // rho h^2 / dt
+    };
 
-    for (int k = 0; k < n; ++k)
+    // Jacobi: pNew = [sum a_f pOld_f - coef d] / sum a_f u sloju k.
+    void jacobiSlice(const PressureStencil& s, const float* pOld, float* pNew, int k) {
+        // Lokalne kopije: upis u p/pNew bi inace (za kompajler) mogao promijeniti s, pa bi s.au, s.coef...
+        // citao iz memorije u svakoj iteraciji umjesto da ih drzi u registrima.
+        const float* const au = s.au;
+        const float* const av = s.av;
+        const float* const aw = s.aw;
+        const float* const invDiag = s.invDiag;
+        const float* const div = s.div;
+        const float       coef = s.coef;
+        const int         n = s.n;
+        const std::size_t sn = static_cast<std::size_t>(n), nn = sn * sn;
         for (int j = 0; j < n; ++j) {
             const std::size_t row = sn * (static_cast<std::size_t>(j) + sn * k);                          // idxC(0,j,k)
             const std::size_t uRow = (sn + 1) * (static_cast<std::size_t>(j) + sn * k);                   // idxU(0,j,k)
@@ -108,7 +124,72 @@ void FluidSolver::jacobiIteration() {
                 pNew[idx] = (sum - coef * div[idx]) * id;
             }
         }
+    }
+
+    // Crveno-crni: celije boje `color` u sloju k, u mjestu.
+    void redBlackSlice(const PressureStencil& s, float* p, float omega, int color, int k) {
+        // Lokalne kopije: upis u p/pNew bi inace (za kompajler) mogao promijeniti s, pa bi s.au, s.coef...
+        // citao iz memorije u svakoj iteraciji umjesto da ih drzi u registrima.
+        const float* const au = s.au;
+        const float* const av = s.av;
+        const float* const aw = s.aw;
+        const float* const invDiag = s.invDiag;
+        const float* const div = s.div;
+        const float       coef = s.coef;
+        const int         n = s.n;
+        const std::size_t sn = static_cast<std::size_t>(n), nn = sn * sn;
+        for (int j = 0; j < n; ++j) {
+            const std::size_t row = sn * (static_cast<std::size_t>(j) + sn * k);
+            const std::size_t uRow = (sn + 1) * (static_cast<std::size_t>(j) + sn * k);
+            const std::size_t vRow = sn * (static_cast<std::size_t>(j) + (sn + 1) * static_cast<std::size_t>(k));
+            for (int i = (color ^ j ^ k) & 1; i < n; i += 2) {
+                const std::size_t idx = row + i;
+                const float       id = invDiag[idx];
+                if (id == 0.0f) { p[idx] = 0.0f; continue; }
+                float sum = 0.0f, a;
+                a = au[uRow + i];      if (a > 0.0f) sum += a * p[idx - 1];
+                a = au[uRow + i + 1];  if (a > 0.0f) sum += a * p[idx + 1];
+                a = av[vRow + i];      if (a > 0.0f) sum += a * p[idx - sn];
+                a = av[vRow + i + sn]; if (a > 0.0f) sum += a * p[idx + sn];
+                a = aw[idx];           if (a > 0.0f) sum += a * p[idx - nn];
+                a = aw[idx + nn];      if (a > 0.0f) sum += a * p[idx + nn];
+                const float gs = (sum - coef * div[idx]) * id;
+                p[idx] = omega == 1.0f ? gs : p[idx] + omega * (gs - p[idx]);
+            }
+        }
+    }
+}  // namespace
+
+// Jacobi (v1.1). Formula (8) sa udjelima otvorenosti stranica (djelimicne stranice, Batty i dr. 2007):
+//   sum_f a_f (p_f - p) = (rho h^2 / dt) d,   d = sum(a u po stranicama) / h
+//   p_novo = [sum a_f p_f - (rho h^2 / dt) d] / sum a_f
+// Za a iz {0, 1} (prepreka bez mreze, Grid3D::fractionsFromMask) to je tacno formula (8): sum a_f je broj
+// fluidnih susjeda, pa je uslov da kroz zid nema protoka ugradjen (Bridson 2007, pogl. 4). Ista putanja za
+// sve prepreke: 1 / sum a_f je unaprijed izracunat (invDiag_), pa u petlji nema brojanja susjeda ni provjera
+// granica kutije (ranija verzija sa maskom celija je bila ~2x sporija).
+// Stranica sa a > 0 uvijek ima fluidnog susjeda unutar kutije (zidovi i cvrste celije imaju a = 0), pa je
+// pristup pOld[idx +- 1] siguran.
+//
+// OpenMP: funkcija se poziva iz paralelnog regiona u solvePressure() (sve niti je pozivaju), pa ovdje nema
+// "parallel", nego samo "omp for" koji dijeli k-slojeve medju nitima tog regiona; van regiona (serijski,
+// testovi) radi kao obicna petlja. Citanje iz pOld i pisanje u pNew je nezavisno po celijama. Na kraju petlje
+// je implicitna barijera, pa zamjenu bafera radi tacno jedna nit (single), a ostale cekaju na barijeri iza
+// single, da sljedeca iteracija cita vec zamijenjene bafere.
+void FluidSolver::jacobiIteration() {
+    const Grid3D& g = grid_;
+    const float   h = g.h();
+    const PressureStencil st{ g.au.data(), g.av.data(), g.aw.data(), invDiag_.data(), div_.data(), g.n(),
+                              cfg_.rho * h * h / cfg_.dt };
+    const float* pOld = g.p.data();
+    float*       pNew = pNew_.data();
+    const int    n = g.n();
+
+#pragma omp for schedule(runtime)
+    for (int k = 0; k < n; ++k) jacobiSlice(st, pOld, pNew, k);
+    // <- implicitna barijera: sve niti su zavrsile svoje slojeve
+#pragma omp single
     grid_.p.swap(pNew_);
+    // <- implicitna barijera iza single: niko ne krece u sljedecu iteraciju prije zamjene
 }
 
 void FluidSolver::pressureIteration() {
@@ -130,40 +211,23 @@ void FluidSolver::pressureIteration() {
 //   - svaka boja je potpuno paralelna (nema zavisnosti unutar boje), pa se OpenMP/GPU verzija
 //     pise kao dvije paralelne petlje.
 // Jedna "iteracija" = crvena + crna polusweep, pa kosta kao jedna Jacobijeva.
+//
+// OpenMP: kao jacobiIteration(), poziva se iz paralelnog regiona u solvePressure(), pa je ovdje samo "omp for".
+// Unutar jedne boje celija cita samo susjede druge boje, koje se u ovom polusweepu ne mijenjaju, pa niti
+// nemaju zavisnosti i rezultat je isti bit-po-bit kao serijski. Implicitna barijera na kraju petlje je
+// obavezna: crna boja smije krenuti tek kad je cijela crvena gotova.
 void FluidSolver::redBlackSweep(int color) {
-    Grid3D& g = grid_;
-    const int   n = g.n();
+    Grid3D&     g = grid_;
     const float h = g.h();
-    const float coef = cfg_.rho * h * h / cfg_.dt;
+    const PressureStencil st{ g.au.data(), g.av.data(), g.aw.data(), invDiag_.data(), div_.data(), g.n(),
+                              cfg_.rho * h * h / cfg_.dt };
+    float*      p = g.p.data();
     const float omega = cfg_.sorOmega;
-    float* p = g.p.data();
-    const float* div = div_.data();
-    const std::size_t sn = static_cast<std::size_t>(n), nn = sn * sn;
+    const int   n = g.n();
 
-    const float* au = g.au.data();
-    const float* av = g.av.data();
-    const float* aw = g.aw.data();
-    const float* invDiag = invDiag_.data();
-    for (int k = 0; k < n; ++k)
-        for (int j = 0; j < n; ++j) {
-            const std::size_t row = sn * (static_cast<std::size_t>(j) + sn * k);
-            const std::size_t uRow = (sn + 1) * (static_cast<std::size_t>(j) + sn * k);
-            const std::size_t vRow = sn * (static_cast<std::size_t>(j) + (sn + 1) * static_cast<std::size_t>(k));
-            for (int i = (color ^ j ^ k) & 1; i < n; i += 2) {
-                const std::size_t idx = row + i;
-                const float       id = invDiag[idx];
-                if (id == 0.0f) { p[idx] = 0.0f; continue; }
-                float sum = 0.0f, a;
-                a = au[uRow + i];      if (a > 0.0f) sum += a * p[idx - 1];
-                a = au[uRow + i + 1];  if (a > 0.0f) sum += a * p[idx + 1];
-                a = av[vRow + i];      if (a > 0.0f) sum += a * p[idx - sn];
-                a = av[vRow + i + sn]; if (a > 0.0f) sum += a * p[idx + sn];
-                a = aw[idx];           if (a > 0.0f) sum += a * p[idx - nn];
-                a = aw[idx + nn];      if (a > 0.0f) sum += a * p[idx + nn];
-                const float gs = (sum - coef * div[idx]) * id;
-                p[idx] = omega == 1.0f ? gs : p[idx] + omega * (gs - p[idx]);
-            }
-        }
+#pragma omp for schedule(runtime)
+    for (int k = 0; k < n; ++k) redBlackSlice(st, p, omega, color, k);
+    // <- implicitna barijera: druga boja krece tek kad je ova gotova u cijeloj kutiji
 }
 
 // Suma u double (spec. 5.2) i po k-slojevima (sumSlices): rezultat ne zavisi od broja niti.
@@ -179,14 +243,23 @@ void FluidSolver::subtractMeanPressure() {
     const std::size_t cnt = g.cellCount() - g.solidCount();
     if (cnt == 0) return;
     const float mean = static_cast<float>(sum / static_cast<double>(cnt));
-    for (std::size_t idx = 0; idx < grid_.p.size(); ++idx)
+    const std::ptrdiff_t cells = static_cast<std::ptrdiff_t>(grid_.p.size());
+#pragma omp parallel for schedule(static) if(omp_)
+    for (std::ptrdiff_t idx = 0; idx < cells; ++idx)
         if (!grid_.solid[idx]) grid_.p[idx] -= mean;
 }
 
 // grid_.p se ne brise: pritisak iz proslog koraka je pocetna vrijednost, jer se sporo mijenja
 // (spec. 2.7).
+//
+// OpenMP: jedan paralelni region oko svih K iteracija, umjesto novog regiona u svakoj iteraciji. Niti se
+// stvore/probude jednom po koraku, a ne 2K puta (crveno-crni ima dva polusweepa po iteraciji); izmedju
+// iteracija ih sinhronizuju barijere na kraju "omp for" petlji u jacobiIteration()/redBlackSweep().
+// Sve niti izvrsavaju istu for-petlju po m, pa sve stizu na iste barijere.
 void FluidSolver::solvePressure() {
-    for (int m = 0; m < cfg_.jacobiIters; ++m) pressureIteration();
+    const int iters = cfg_.jacobiIters;
+#pragma omp parallel if(omp_)
+    for (int m = 0; m < iters; ++m) pressureIteration();
     subtractMeanPressure();
     lastPressureIters_ = cfg_.jacobiIters;
 }
@@ -198,6 +271,8 @@ int FluidSolver::solvePressureToTolerance(float tol, int maxIters) {
     if (r0 > 0.0) {
         rel = 1.0;
         while (m < maxIters && rel > static_cast<double>(tol)) {
+            // Rezidual se racuna poslije svake iteracije (izvan regiona), pa je ovdje region po iteraciji.
+#pragma omp parallel if(omp_)
             pressureIteration();
             ++m;
             rel = pressureResidual() / r0;
@@ -248,23 +323,30 @@ void FluidSolver::projectVelocity() {
     const int   n = g.n();
     const float s = cfg_.dt / (cfg_.rho * g.h());
 
-    for (int k = 0; k < n; ++k)
-        for (int j = 0; j < n; ++j)
-            for (int i = 1; i < n; ++i)
-                if (!g.blockedU(i, j, k))
-                    g.u[g.idxU(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i - 1, j, k)]);
+    // Kao applyBoundaries(): tri nezavisne petlje (pisu u, v, w; citaju samo p) u jednom regionu, sa nowait.
+#pragma omp parallel if(omp_)
+    {
+#pragma omp for schedule(runtime) nowait
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j)
+                for (int i = 1; i < n; ++i)
+                    if (!g.blockedU(i, j, k))
+                        g.u[g.idxU(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i - 1, j, k)]);
 
-    for (int k = 0; k < n; ++k)
-        for (int j = 1; j < n; ++j)
-            for (int i = 0; i < n; ++i)
-                if (!g.blockedV(i, j, k))
-                    g.v[g.idxV(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i, j - 1, k)]);
+#pragma omp for schedule(runtime) nowait
+        for (int k = 0; k < n; ++k)
+            for (int j = 1; j < n; ++j)
+                for (int i = 0; i < n; ++i)
+                    if (!g.blockedV(i, j, k))
+                        g.v[g.idxV(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i, j - 1, k)]);
 
-    for (int k = 1; k < n; ++k)
-        for (int j = 0; j < n; ++j)
-            for (int i = 0; i < n; ++i)
-                if (!g.blockedW(i, j, k))
-                    g.w[g.idxW(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i, j, k - 1)]);
+#pragma omp for schedule(runtime) nowait
+        for (int k = 1; k < n; ++k)
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i)
+                    if (!g.blockedW(i, j, k))
+                        g.w[g.idxW(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i, j, k - 1)]);
+    }
 
     applyBoundaries();
 }

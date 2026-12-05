@@ -16,7 +16,18 @@
 // schedule(runtime): raspored (static/dynamic) bira --schedule (eksperiment E5), bez ponovnog prevodjenja.
 // Brojac petlje mora biti int (OpenMP), a sve sto jedna iteracija pise mora biti samo njeno; privremeni
 // baferi koje dijele sve niti (npr. jedan std::vector za cijelu petlju) su greska (race condition).
-// Sume NE preko reduction(+:...), nego preko sumSlices ispod.
+// Sume NE preko reduction(+:...), nego preko sumSlices ispod. reduction(max/min:...) i brojanje (cijeli
+// brojevi) su u redu: ne zavise od redoslijeda.
+//
+// Iskustvo iz pritiska (osoba A, izmjereno):
+//  - Vise petlji zaredom: jedan "#pragma omp parallel" region i u njemu vise "#pragma omp for". Izmedju petlji
+//    je implicitna barijera; "nowait" samo kad sljedeca petlja ne cita ono sto prethodna pise.
+//  - "omp for" bez "parallel" (u funkciji koja se poziva iz regiona) dijeli posao medju nitima tog regiona;
+//    van regiona radi kao obicna petlja. Tako solvePressure() ima jedan region za svih K iteracija.
+//  - Tijelo "omp for" kompajler premjesti u posebnu funkciju, pa veliko tijelo zna biti sporije i serijski.
+//    collapse(2) je Jacobi usporio ~20 %. Rjesenje: racun jednog sloja u obicnoj funkciji, a pokazivace iz
+//    strukture prepisati u lokalne const varijable (inace ih kompajler cita iz memorije u svakoj iteraciji).
+//    Vidi jacobiSlice/redBlackSlice u Pressure.cpp. Uvijek uporediti --impl serial prije i poslije.
 
 // true ako je program preveden sa OpenMP-om (CMake: FLUID_WITH_OPENMP).
 bool openmpAvailable();
