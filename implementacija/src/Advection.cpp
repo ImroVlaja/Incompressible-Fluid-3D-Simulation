@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <vector>
 
 #include "Parallel.h"
 
@@ -108,45 +110,90 @@ Vec3 FluidSolver::trace(Vec3 x, float signedDt) const {
 bool FluidSolver::buildActiveMask(const std::vector<float>& src) {
     const Grid3D& g = grid_;
     const int     n = g.n();
+
+    // Faza 1, B3. Sve je ili po k-sloju (pa se djelimicni rezultati spajaju u jednoj niti) ili po liniji celija,
+    // a max, brojanje i dilatacija ne zavise od redoslijeda, pa je rezultat isti za bilo koji broj niti i raspored.
+    // Najveca brzina po komponenti; slices = broj k-slojeva polja (u i v: n, w: n + 1).
     float vmax = 0.0f;
-    for (const std::vector<float>* f : { &g.u, &g.v, &g.w })
-        for (float x : *f) {
-            const float a = std::fabs(x);
-            if (!(a <= vmax)) vmax = a;   // NaN postaje vmax, pa se tada ne preskace nista (dolje)
+    bool  allFinite = true;
+    // Bez lambde: MSVC ne dozvoljava da klauzule #pragma omp unutar lambde koriste uhvacene varijable.
+    // Polja brzine i broj njihovih k-slojeva (u i v: n, w: n + 1).
+    const std::vector<float>* const velocity[3] = { &g.u, &g.v, &g.w };
+    const int                       velocitySlices[3] = { n, n, n + 1 };
+    for (int fi = 0; fi < 3; ++fi) {
+        const std::vector<float>& f = *velocity[fi];
+        const int                 slices = velocitySlices[fi];
+        const std::size_t         slice = f.size() / static_cast<std::size_t>(slices);
+        std::vector<float>        partMax(static_cast<std::size_t>(slices), 0.0f);
+        std::vector<std::uint8_t> partBad(static_cast<std::size_t>(slices), 0);
+#pragma omp parallel for schedule(static) if(omp_)
+        for (int k = 0; k < slices; ++k) {
+            const float* p = f.data() + slice * static_cast<std::size_t>(k);
+            float        m = 0.0f;
+            std::uint8_t bad = 0;
+            for (std::size_t i = 0; i < slice; ++i) {
+                const float a = std::fabs(p[i]);
+                if (!std::isfinite(a)) bad = 1;     // NaN ili Inf: ne preskace se nista (vidi dolje)
+                else if (a > m) m = a;
+            }
+            partMax[static_cast<std::size_t>(k)] = m;
+            partBad[static_cast<std::size_t>(k)] = bad;
         }
-    if (!std::isfinite(vmax)) return false;
+        for (int k = 0; k < slices; ++k) {
+            vmax = std::max(vmax, partMax[static_cast<std::size_t>(k)]);
+            if (partBad[static_cast<std::size_t>(k)]) allFinite = false;
+        }
+    }
+    if (!allFinite) return false;
     const int R = static_cast<int>(std::ceil(vmax * cfg_.dt / g.h())) + 2;
     if (R > n) return false;
 
     const std::size_t cells = g.cellCount();
+    const std::size_t sn = static_cast<std::size_t>(n);
     active_.assign(cells, 0);
+    // Oznacavanje nenultih celija; broj ih se sabira po k-sloju (cijeli brojevi, tacno za svaki redoslijed).
+    std::vector<std::size_t> perSlice(sn, 0);
+#pragma omp parallel for schedule(static) if(omp_)
+    for (int k = 0; k < n; ++k) {
+        const std::size_t first = sn * sn * static_cast<std::size_t>(k);
+        std::size_t       cnt = 0;
+        for (std::size_t i = first; i < first + sn * sn; ++i)
+            if (src[i] != 0.0f) { active_[i] = 1; ++cnt; }
+        perSlice[static_cast<std::size_t>(k)] = cnt;
+    }
     std::size_t nonzero = 0;
-    for (std::size_t i = 0; i < cells; ++i)
-        if (src[i] != 0.0f) { active_[i] = 1; ++nonzero; }
+    for (std::size_t c : perSlice) nonzero += c;
     if (nonzero == 0) return true;                       // sve je nula
     if (nonzero * 3 > cells) return false;               // vec je zauzeto >1/3 kutije: preskakanje ne isplati
 
-    // Dilatacija po svakoj osi posebno (kocka radijusa R): klizni zbir
-    std::vector<int> run(static_cast<std::size_t>(n));
-    auto pass = [&](std::size_t base, std::size_t stride) {
-        // linija od n celija: base + t * stride
-        int sum = 0;
-        for (int t = 0; t < std::min(R, n - 1) + 1 && t < n; ++t) sum += active_[base + static_cast<std::size_t>(t) * stride];
-        for (int t = 0; t < n; ++t) {
-            run[t] = sum > 0;
-            const int add = t + R + 1, sub = t - R;
-            if (add < n) sum += active_[base + static_cast<std::size_t>(add) * stride];
-            if (sub >= 0) sum -= active_[base + static_cast<std::size_t>(sub) * stride];
-        }
-        for (int t = 0; t < n; ++t) active_[base + static_cast<std::size_t>(t) * stride] = static_cast<std::uint8_t>(run[t]);
-        };
-    const std::size_t sn = static_cast<std::size_t>(n);
-    for (int k = 0; k < n; ++k)
-        for (int j = 0; j < n; ++j) pass(sn * (static_cast<std::size_t>(j) + sn * k), 1);
-    for (int k = 0; k < n; ++k)
-        for (int i = 0; i < n; ++i) pass(static_cast<std::size_t>(i) + sn * sn * k, sn);
-    for (int j = 0; j < n; ++j)
-        for (int i = 0; i < n; ++i) pass(static_cast<std::size_t>(i) + sn * j, sn * sn);
+    // Dilatacija po svakoj osi posebno (kocka radijusa R): klizni zbir po liniji od n celija.
+    // Linije jedne ose su nezavisne, pa se dijele nitima; tri ose idu jedna za drugom (implicitna barijera
+    // poslije svake petlje). Bafer `run` je po niti (deklarisan unutar paralelne regije), a ne dijeljen.
+#pragma omp parallel if(omp_)
+    {
+        std::vector<int> run(sn);
+        auto pass = [&](std::size_t base, std::size_t stride) {
+            // linija od n celija: base + t * stride
+            int sum = 0;
+            for (int t = 0; t < std::min(R, n - 1) + 1 && t < n; ++t) sum += active_[base + static_cast<std::size_t>(t) * stride];
+            for (int t = 0; t < n; ++t) {
+                run[t] = sum > 0;
+                const int add = t + R + 1, sub = t - R;
+                if (add < n) sum += active_[base + static_cast<std::size_t>(add) * stride];
+                if (sub >= 0) sum -= active_[base + static_cast<std::size_t>(sub) * stride];
+            }
+            for (int t = 0; t < n; ++t) active_[base + static_cast<std::size_t>(t) * stride] = static_cast<std::uint8_t>(run[t]);
+            };
+#pragma omp for schedule(static)
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j) pass(sn * (static_cast<std::size_t>(j) + sn * k), 1);
+#pragma omp for schedule(static)
+        for (int k = 0; k < n; ++k)
+            for (int i = 0; i < n; ++i) pass(static_cast<std::size_t>(i) + sn * sn * k, sn);
+#pragma omp for schedule(static)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) pass(static_cast<std::size_t>(i) + sn * j, sn * sn);
+    }
     return true;
 }
 
@@ -194,7 +241,11 @@ void FluidSolver::advectFieldT(const std::vector<float>& src, std::vector<float>
     bool useSkip = false;
     if constexpr (Where == Stagger::Cell) useSkip = buildActiveMask(src);
 
+    // Faza 1, B1: svaka iteracija pise samo svoj idx, a polja koja cita (src, grid_.u/v/w) se ne mijenjaju do
+    // zamjene bafera u advect(). schedule(runtime): static ili dynamic se bira sa --schedule (E5), jer preskakanje
+    // praznih celija daje neravnomjeran posao po k-slojevima.
     std::vector<float>& semiLagrangeOut = (scheme == AdvectionScheme::SemiLagrange) ? dst : hat_;
+#pragma omp parallel for schedule(runtime) if(omp_)
     for (int k = 0; k < nz; ++k)
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
@@ -204,7 +255,9 @@ void FluidSolver::advectFieldT(const std::vector<float>& src, std::vector<float>
             }
     if (scheme == AdvectionScheme::SemiLagrange) return;
 
-    // MacCormack
+    // MacCormack (B2). Cita hat_ iz petlje iznad (barijera na njenom kraju), a pise samo dst[idx];
+    // lo, hi i p su lokalni u tijelu petlje, pa su po niti.
+#pragma omp parallel for schedule(runtime) if(omp_)
     for (int k = 0; k < nz; ++k)
         for (int j = 0; j < ny; ++j)
             for (int i = 0; i < nx; ++i) {
@@ -238,13 +291,17 @@ void FluidSolver::restoreTotal(const std::vector<float>& before, std::vector<flo
             const float* p = f.data() + slice * static_cast<std::size_t>(k);
             for (std::size_t i = 0; i < slice; ++i) s += p[i];
             return s;
+            };
         };
-    };
     const double sumBefore = sumSlices(grid_.n(), omp_, sliceSum(before));
     const double sumAfter = sumSlices(grid_.n(), omp_, sliceSum(after));
     if (sumAfter <= 0.0) return;
     const float scale = static_cast<float>(sumBefore / sumAfter);
-    for (float& x : after) x = std::min(1.0f, x * scale);
+    // B4: elementi su nezavisni; ravna petlja, pa schedule(static) (dynamic bi uz podjelu od 1 iteracije bio spor).
+    const int total = static_cast<int>(after.size());
+    float* out = after.data();
+#pragma omp parallel for schedule(static) if(omp_)
+    for (int i = 0; i < total; ++i) out[i] = std::min(1.0f, out[i] * scale);
 }
 
 void FluidSolver::advect() {

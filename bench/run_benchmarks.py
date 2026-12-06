@@ -5,6 +5,12 @@
     python bench/run_benchmarks.py --quick      # brza provjera na 32^3, malo koraka
     python bench/run_benchmarks.py --resume     # nastavi zadnji prekinuti CSV za ovu masinu
     python bench/run_benchmarks.py --dry-run    # samo ispisi sta bi se pokrenulo
+    python bench/run_benchmarks.py --rb --viz   # crveno-crni pritisak + vizualizacijska advekcija (vidi dolje)
+
+Bez --rb i --viz mjeri se konfiguracija iz specifikacije: Jacobi (K = 80) i semi-Lagrange advekcija.
+  --rb   crveno-crni Gauss-Seidel/SOR umjesto Jacobija: --solver rb --omega 1.8 --K 30 (v2)
+  --viz  podesavanja kao za vizualizaciju: MacCormack za dim, vorticity confinement, Gaussov izvor
+Jedan CSV sadrzi jednu konfiguraciju (kolone rjesavac i viz); --resume nastavlja samo redove iste konfiguracije.
 
 Rezultati: bench/results/<masina>/<datum>.csv (+ machine.json, logs/, dumps/).
 Postojeci fajlovi se nikad ne prepisuju: novo pokretanje istog dana pise u <datum>_2.csv itd.,
@@ -42,6 +48,7 @@ STEPS = 200
 WARMUP_STEPS = 10
 E1_DUMP_STEPS = (1, 10, 200)
 DEFAULT_WG = "8x8x4"
+RB_ARGS = ["--solver", "rb", "--omega", "1.8", "--K", "30"]
 GPU_WORK_GROUPS = ("4x4x4", "8x8x4", "8x8x8")
 
 
@@ -209,8 +216,8 @@ def read_rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
-def row_key(impl, scenario, n, threads, schedule, wg, tag, rep) -> tuple:
-    return (impl, scenario, str(n), str(threads), schedule, wg, tag, str(rep))
+def row_key(impl, scenario, n, threads, schedule, wg, tag, rep, solver="jacobi", viz="0") -> tuple:
+    return (impl, scenario, str(n), str(threads), schedule, wg, tag, str(rep), solver, str(viz))
 
 
 def update_machine_json(machine_dir: Path, csv_path: Path, entry: dict) -> None:
@@ -233,17 +240,18 @@ def print_medians(rows: list[dict[str, str]]) -> None:
     for r in rows:
         if r.get("valjano") != "1":
             continue
-        key = (r["impl"], r["scenarij"], int(r["N"]), r["niti"], r["raspored"], r["wg"], r["koraci"])
+        key = (r["impl"], r["scenarij"], int(r["N"]), r["niti"], r["raspored"], r["wg"], r["koraci"],
+               r.get("rjesavac", "jacobi"), r.get("viz", "0"))
         groups.setdefault(key, []).append(float(r["ms_ukupno"]))
     if not groups:
         print("Nema valjanih redova za prikaz.")
         return
     print(f"\n{'impl':7} {'scen':4} {'N':>4} {'niti':>4} {'raspored':8} {'wg':6} {'koraci':>6} "
-          f"{'n':>2} {'medijana ms/korak':>18} {'min':>10} {'max':>10}")
+          f"{'rjesavac':8} {'viz':>3} {'n':>2} {'medijana ms/korak':>18} {'min':>10} {'max':>10}")
     for key in sorted(groups):
         v = groups[key]
-        impl, sc, n, t, sched, wg, steps = key
-        print(f"{impl:7} {sc:4} {n:>4} {t:>4} {sched:8} {wg:6} {steps:>6} {len(v):>2} "
+        impl, sc, n, t, sched, wg, steps, solver, viz = key
+        print(f"{impl:7} {sc:4} {n:>4} {t:>4} {sched:8} {wg:6} {steps:>6} {solver:8} {viz:>3} {len(v):>2} "
               f"{statistics.median(v):>18.3f} {min(v):>10.3f} {max(v):>10.3f}")
 
 
@@ -257,6 +265,8 @@ def main() -> int:
     ap.add_argument("--max-threads", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--allow-battery", action="store_true", help="dozvoli mjerenje na bateriji")
     ap.add_argument("--allow-debug", action="store_true", help="dozvoli program koji nije Release build")
+    ap.add_argument("--rb", action="store_true", help="crveno-crni pritisak (--solver rb --omega 1.8 --K 30) umjesto Jacobija")
+    ap.add_argument("--viz", action="store_true", help="vizualizacijska podesavanja (MacCormack za dim, vorticity, Gaussov izvor)")
     ap.add_argument("--dry-run", action="store_true", help="samo ispisi plan")
     args = ap.parse_args()
 
@@ -280,6 +290,8 @@ def main() -> int:
               "ili pokreni sa --allow-battery.", file=sys.stderr)
         return 1
 
+    solver_name = "rb" if args.rb else "jacobi"
+    viz_flag = "1" if args.viz else "0"
     steps = 20 if args.quick else STEPS
     warmup = 2 if args.quick else WARMUP_STEPS
     dump_steps = (1, 10, 20) if args.quick else E1_DUMP_STEPS
@@ -308,8 +320,15 @@ def main() -> int:
         print(f"{csv_path.name} je iz starije verzije programa (nema kolonu 'rjesavac'); "
               f"pokreni bez --resume (novi CSV).", file=sys.stderr)
         return 1
+    profiles = {(r.get("rjesavac", "jacobi"), r.get("viz", "0")) for r in existing}
+    if existing and profiles != {(solver_name, viz_flag)}:
+        have = ", ".join(f"rjesavac={a} viz={b}" for a, b in sorted(profiles))
+        print(f"{csv_path.name} sadrzi mjerenja sa: {have}; a pokrenuto je sa rjesavac={solver_name} viz={viz_flag}. "
+              f"Jedan CSV je jedna konfiguracija: pokreni sa istim opcijama (--rb/--viz) ili bez --resume (novi CSV).",
+              file=sys.stderr)
+        return 1
     done = {row_key(r["impl"], r["scenarij"], r["N"], r["niti"], r["raspored"], r["wg"], r["oznaka"],
-                    r["ponavljanje"]) for r in existing}
+                    r["ponavljanje"], r.get("rjesavac", "jacobi"), r.get("viz", "0")) for r in existing}
     commits = {r["git_commit"] for r in existing}
     if existing and info.get("git_commit") not in commits:
         print(f"Upozorenje: {csv_path.name} je mjeren sa commitom {', '.join(sorted(commits))}, "
@@ -320,11 +339,13 @@ def main() -> int:
         c, tag = job.config, job.tag(args.quick)
         reps = 1 if c.dump else (2 if args.quick else repetitions_for(c.n))
         for rep in range(reps):
-            if row_key(c.impl, c.scenario, c.n, c.threads, c.schedule, c.wg, tag, rep) not in done:
+            if row_key(c.impl, c.scenario, c.n, c.threads, c.schedule, c.wg, tag, rep, solver_name, viz_flag) not in done:
                 runs.append((job, rep))
 
     print(f"Program: {exe}\nCSV:     {csv_path}\nMasina:  {info.get('cpu')} | {info.get('gpu')} | "
           f"napajanje: {'baterija' if power['on_battery'] else 'mreza'} | plan: {power['plan']}")
+    print(f"Profil:  pritisak = {'crveno-crni (omega 1.8, K 30)' if args.rb else 'Jacobi (K 80, specifikacija)'} | "
+          f"advekcija/izvor = {'viz (MacCormack za dim, vorticity, Gaussov izvor)' if args.viz else 'specifikacija (semi-Lagrange)'}")
     print(f"Plan:    {len(runs)} pokretanja ({len(existing)} vec uradjeno), {steps} koraka, "
           f"zagrijavanje {warmup} koraka")
     if args.dry_run:
@@ -341,6 +362,7 @@ def main() -> int:
         "program": info, "napajanje": power, "python": platform.python_version(),
         "omp_env": {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"},
         "koraci": steps, "zagrijavanje": warmup, "quick": args.quick,
+        "rjesavac": solver_name, "viz": bool(args.viz),
     })
     log_dir = machine_dir / "logs" / csv_path.stem
     dump_dir = machine_dir / "dumps" / csv_path.stem
@@ -358,6 +380,10 @@ def main() -> int:
         c, tag = job.config, job.tag(args.quick)
         cmd = [str(exe), "--impl", c.impl, "--scenario", c.scenario, "--N", str(c.n), "--steps", str(steps),
                "--warmup", str(warmup), "--rep", str(rep), "--tag", tag, "--out", str(csv_path)]
+        if args.rb:
+            cmd += RB_ARGS
+        if args.viz:
+            cmd += ["--viz"]
         if c.impl == "omp":
             cmd += ["--threads", c.threads, "--schedule", c.schedule]
         if c.impl == "gpu":

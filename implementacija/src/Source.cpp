@@ -30,7 +30,7 @@ void FluidSolver::buildSourceCells() {
             static_cast<double>(gs.inflowV) * gs.inflowV + static_cast<double>(gs.inflowSpeed) * gs.inflowSpeed);
         const bool   jet = gs.jetLength > 0.0f && axisLen > 0.0;
         const double ax = jet ? gs.inflowU / axisLen : 0.0, ay = jet ? gs.inflowV / axisLen : 0.0,
-                     az = jet ? gs.inflowSpeed / axisLen : 0.0;
+            az = jet ? gs.inflowSpeed / axisLen : 0.0;
         auto faceWeight = [&](double x, double y, double z) {
             const double g = weight(x, y, z);
             if (!jet) return g;
@@ -42,7 +42,7 @@ void FluidSolver::buildSourceCells() {
             const double sig = gs.sigma * (1.0 + gs.jetSpread * t);
             const double r2 = std::max(0.0, dx * dx + dy * dy + dz * dz - s * s);
             return std::max(g, taper * std::exp(-r2 / (sig * sig)));
-        };
+            };
         for (int k = 0; k < n; ++k)
             for (int j = 0; j < n; ++j)
                 for (int i = 0; i < n; ++i) {
@@ -129,7 +129,12 @@ void FluidSolver::applyGaussianSource() {
     const float inflowScale = ramp * gust * (gs.pulseInflow ? std::max(0.0f, pulse) : 1.0f);
     Grid3D& g = grid_;
 
-    for (const WeightedSample& s : gaussianCells_) {
+    // Faza 1, B5: svaki uzorak ima svoj idx (listu pravi buildSourceCells, bez ponavljanja), a sum zavisi samo od
+    // (i, j, k, steps_, seed), pa redoslijed izvrsavanja ne mijenja rezultat. Ravna petlja: schedule(static).
+    const int cellCount = static_cast<int>(gaussianCells_.size());
+#pragma omp parallel for schedule(static) if(omp_)
+    for (int m = 0; m < cellCount; ++m) {
+        const WeightedSample& s = gaussianCells_[static_cast<std::size_t>(m)];
         const float noiseC = 1.0f + gs.noiseAmplitude * hashSigned(s.i, s.j, s.k, steps_, gs.seed);
         g.c[s.idx] = std::min(1.0f, g.c[s.idx] + s.weight * smokeStep * noiseC);
         if (cfg_.useTemperature) {
@@ -142,18 +147,11 @@ void FluidSolver::applyGaussianSource() {
     // diraju (inace bi izvor kocio strujanje kroz sebe); ranije se inflowU/inflowV nisu primjenjivali.
     // Uz njihanje (wobbleAngle > 0) se zadaju sve tri komponente, jer nagnut smjer ima i one koje su u osi 0.
     const bool wobble = gs.wobbleAngle > 0.0f;
-    auto relax = [&](std::vector<float>& field, const std::vector<WeightedSample>& faces, float speed, unsigned salt) {
-        if (speed == 0.0f && !wobble) return;
-        for (const WeightedSample& s : faces) {
-            const float target = speed * (1.0f + gs.noiseAmplitude * hashSigned(s.i, s.j, s.k, steps_, gs.seed + salt));
-            field[s.idx] += s.weight * (target - field[s.idx]);
-        }
-    };
     float tu = gs.inflowU, tv = gs.inflowV, tw = gs.inflowSpeed;
     if (wobble) {
         // Osa a = smjer izvora; p1, p2 okomiti na nju. Smjer = a + nagib u ravni (p1, p2), pa normiran.
         const double len = std::sqrt(static_cast<double>(tu) * tu + static_cast<double>(tv) * tv +
-                                     static_cast<double>(tw) * tw);
+            static_cast<double>(tw) * tw);
         if (len > 0.0) {
             const double ax = tu / len, ay = tv / len, az = tw / len;
             double p1x = ay, p1y = -ax;                           // a x z (vodoravno)
@@ -171,7 +169,24 @@ void FluidSolver::applyGaussianSource() {
             tw = static_cast<float>(len * dz / dl);
         }
     }
-    relax(g.w, gaussianFacesW_, tw * inflowScale, 2u);
-    relax(g.u, gaussianFacesU_, tu * inflowScale, 3u);
-    relax(g.v, gaussianFacesV_, tv * inflowScale, 4u);
+    // B5: komponenta brzine se priblizava cilju na svakoj stranici iz liste. Bez lambde, jer MSVC ne dozvoljava da
+    // klauzule #pragma omp unutar lambde koriste uhvacene varijable. Svaka stranica ima svoj idx u svom polju.
+    struct FaceSet { std::vector<float>* field; const std::vector<WeightedSample>* faces; float speed; unsigned salt; };
+    const FaceSet sets[3] = { { &g.w, &gaussianFacesW_, tw * inflowScale, 2u },
+                              { &g.u, &gaussianFacesU_, tu * inflowScale, 3u },
+                              { &g.v, &gaussianFacesV_, tv * inflowScale, 4u } };
+    for (const FaceSet& fs : sets) {
+        if (fs.speed == 0.0f && !wobble) continue;
+        std::vector<float>& field = *fs.field;
+        const std::vector<WeightedSample>& faces = *fs.faces;
+        const float                          speed = fs.speed;
+        const unsigned                       salt = fs.salt;
+        const int                            count = static_cast<int>(faces.size());
+#pragma omp parallel for schedule(static) if(omp_)
+        for (int m = 0; m < count; ++m) {
+            const WeightedSample& s = faces[static_cast<std::size_t>(m)];
+            const float target = speed * (1.0f + gs.noiseAmplitude * hashSigned(s.i, s.j, s.k, steps_, gs.seed + salt));
+            field[s.idx] += s.weight * (target - field[s.idx]);
+        }
+    }
 }

@@ -7,7 +7,7 @@ project(FluidSim3D
 
 if(MSVC)
     add_compile_options(/Z7)
-    add_link_options(/DEBUG /OPT:REF /OPT:ICF)
+    add_link_options(/DEBUG /OPT:REF /OPT:NOICF)
 endif()
 
 option(FLUID_BUILD_TESTS "Prevedi GoogleTest testove (T1-T6)" ON)
