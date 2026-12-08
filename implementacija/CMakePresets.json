@@ -6,10 +6,22 @@
       "displayName": "Visual Studio 2022 (x64)",
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
-      "binaryDir": "${sourceDir}/build"
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": { "FLUID_WITH_RENDER": "OFF" }
+    },
+    {
+      "name": "vs2022-render",
+      "displayName": "Visual Studio 2022 (x64) + fluid_app (VTK prikaz)",
+      "inherits": "vs2022",
+      "cacheVariables": {
+        "FLUID_WITH_RENDER": "ON",
+        "FLUID_VTK_URL": "",
+        "FLUID_VTK_SHA256": ""
+      }
     }
   ],
   "buildPresets": [
+    { "name": "render", "configurePreset": "vs2022-render", "configuration": "Release", "targets": ["fluid_app"] },
     { "name": "release", "configurePreset": "vs2022", "configuration": "Release" },
     { "name": "debug",   "configurePreset": "vs2022", "configuration": "Debug" }
   ],

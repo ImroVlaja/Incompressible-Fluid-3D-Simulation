@@ -12,3 +12,6 @@ output/*
 # Benchmark i Python kes
 bench_out/
 __pycache__/
+
+# Preveden VTK za fluid_app (tools/build_vtk.ps1); ~300 MB, ne ide u git
+extern/

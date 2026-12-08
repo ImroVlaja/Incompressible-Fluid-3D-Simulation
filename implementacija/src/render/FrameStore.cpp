@@ -1,0 +1,69 @@
+#include "render/FrameStore.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+inline std::uint16_t quantize(float v, float inv)
+{
+    if (!(v > 0.0f)) return 0;   // i NaN
+    const float q = v * inv * 65535.0f + 0.5f;
+    return q >= 65535.0f ? std::uint16_t(65535) : static_cast<std::uint16_t>(q);
+}
+
+}  // namespace
+
+void FrameStore::add(int step, double time, const std::vector<float>& c, const std::vector<float>& theta)
+{
+    Frame f;
+    f.info = {step, time};
+    f.c.resize(c.size());
+    for (std::size_t i = 0; i < c.size(); ++i) f.c[i] = quantize(c[i], 1.0f);
+    if (!theta.empty()) {
+        float mx = 0.0f;
+        for (float t : theta)
+            if (std::isfinite(t)) mx = std::max(mx, t);
+        f.thetaScale = mx;
+        const float inv = mx > 0.0f ? 1.0f / mx : 0.0f;
+        f.theta.resize(theta.size());
+        for (std::size_t i = 0; i < theta.size(); ++i) f.theta[i] = quantize(theta[i], inv);
+    }
+    const std::size_t b = (f.c.size() + f.theta.size()) * sizeof(std::uint16_t);
+    std::lock_guard<std::mutex> lock(mutex_);
+    frames_.push_back(std::move(f));
+    bytes_ += b;
+}
+
+std::size_t FrameStore::size() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return frames_.size();
+}
+
+std::size_t FrameStore::bytes() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return bytes_;
+}
+
+FrameStore::Info FrameStore::info(std::size_t i) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return i < frames_.size() ? frames_[i].info : Info{};
+}
+
+bool FrameStore::get(std::size_t i, std::vector<float>& c, std::vector<float>& theta, Info& info) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (i >= frames_.size()) return false;
+    const Frame& f = frames_[i];
+    info = f.info;
+    c.resize(f.c.size());
+    const float k = 1.0f / 65535.0f;
+    for (std::size_t j = 0; j < f.c.size(); ++j) c[j] = f.c[j] * k;
+    theta.resize(f.theta.size());
+    const float kt = f.thetaScale / 65535.0f;
+    for (std::size_t j = 0; j < f.theta.size(); ++j) theta[j] = f.theta[j] * kt;
+    return true;
+}

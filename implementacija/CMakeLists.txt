@@ -150,6 +150,66 @@ add_executable(fluid_serial src/main.cpp)
 target_link_libraries(fluid_serial PRIVATE fluid_core)
 fluid_copy_openmp_dll(fluid_serial)
 
+# fluid_app: simulacija + prikaz u jednom programu (VTK, isti motor kao ParaView). fluid_serial,
+# benchmark i izvoz za ParaView se ne mijenjaju; bez FLUID_WITH_RENDER VTK nije potreban.
+# VTK se trazi ovim redom: -DVTK_DIR=..., zatim extern/vtk-<ver>-msvc-x64 (tools/build_vtk.ps1),
+# zatim zip sa FLUID_VTK_URL (preveden VTK koji je jedan clan tima podijelio).
+option(FLUID_WITH_RENDER "fluid_app: simulacija + prikaz (treba VTK, vidi tools/build_vtk.ps1)" OFF)
+set(FLUID_VTK_VERSION "9.6.2" CACHE STRING "Verzija VTK-a za fluid_app")
+set(FLUID_VTK_URL "" CACHE STRING "URL zip-a sa prevedenim VTK-om (tools/build_vtk.ps1 -Zip)")
+set(FLUID_VTK_SHA256 "" CACHE STRING "SHA256 tog zip-a")
+if(FLUID_WITH_RENDER)
+    string(REGEX MATCH "^[0-9]+\\.[0-9]+" _vtk_mm "${FLUID_VTK_VERSION}")
+    set(_vtk_local "${CMAKE_CURRENT_SOURCE_DIR}/extern/vtk-${FLUID_VTK_VERSION}-msvc-x64")
+    if(NOT VTK_DIR OR NOT EXISTS "${VTK_DIR}")
+        if(EXISTS "${_vtk_local}/lib/cmake/vtk-${_vtk_mm}/vtk-config.cmake")
+            set(VTK_DIR "${_vtk_local}/lib/cmake/vtk-${_vtk_mm}" CACHE PATH "" FORCE)
+        elseif(EXISTS "${_vtk_local}/vtk-${FLUID_VTK_VERSION}-msvc-x64/lib/cmake/vtk-${_vtk_mm}/vtk-config.cmake")
+            # zip raspakovan Explorerom ("Extract All" doda jos jedan folder istog imena)
+            set(VTK_DIR "${_vtk_local}/vtk-${FLUID_VTK_VERSION}-msvc-x64/lib/cmake/vtk-${_vtk_mm}" CACHE PATH "" FORCE)
+        elseif(FLUID_VTK_URL)
+            include(FetchContent)
+            if(FLUID_VTK_SHA256)
+                FetchContent_Declare(fluid_vtk URL "${FLUID_VTK_URL}" URL_HASH SHA256=${FLUID_VTK_SHA256}
+                    DOWNLOAD_EXTRACT_TIMESTAMP TRUE SOURCE_SUBDIR _bez_cmake_)
+            else()
+                FetchContent_Declare(fluid_vtk URL "${FLUID_VTK_URL}"
+                    DOWNLOAD_EXTRACT_TIMESTAMP TRUE SOURCE_SUBDIR _bez_cmake_)
+            endif()
+            FetchContent_MakeAvailable(fluid_vtk)
+            set(VTK_DIR "${fluid_vtk_SOURCE_DIR}/lib/cmake/vtk-${_vtk_mm}" CACHE PATH "" FORCE)
+        endif()
+    endif()
+    find_package(VTK ${_vtk_mm} QUIET COMPONENTS
+        RenderingOpenGL2 RenderingVolumeOpenGL2 RenderingUI InteractionStyle InteractionWidgets
+        RenderingFreeType IOXML IOGeometry IOImage FiltersCore FiltersGeneral FiltersSources)
+    if(NOT VTK_FOUND)
+        message(FATAL_ERROR
+            "FLUID_WITH_RENDER=ON, ali VTK ${FLUID_VTK_VERSION} nije nadjen.\n"
+            "  - prevedi ga jednom: powershell -ExecutionPolicy Bypass -File ../tools/build_vtk.ps1\n"
+            "  - ili zadaj -DFLUID_VTK_URL=<zip od clana tima> (i -DFLUID_VTK_SHA256=...)\n"
+            "  - ili -DVTK_DIR=<prefix>/lib/cmake/vtk-${_vtk_mm}\n"
+            "${VTK_NOT_FOUND_MESSAGE}")
+    endif()
+    message(STATUS "fluid_app: VTK ${VTK_VERSION} iz ${VTK_DIR}")
+
+    add_executable(fluid_app
+        src/app/app_main.cpp
+        src/render/FrameStore.cpp
+        src/render/PvdLoader.cpp
+        src/render/SceneStyle.cpp
+        src/render/Viewer.cpp)
+    target_link_libraries(fluid_app PRIVATE fluid_core ${VTK_LIBRARIES})
+    vtk_module_autoinit(TARGETS fluid_app MODULES ${VTK_LIBRARIES})
+    target_compile_definitions(fluid_app PRIVATE "FLUID_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
+    fluid_copy_openmp_dll(fluid_app)
+    # VTK DLL-ovi pored exe-a, da program radi bez podesavanja PATH-a
+    add_custom_command(TARGET fluid_app POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:fluid_app> $<TARGET_FILE_DIR:fluid_app>
+        COMMAND_EXPAND_LISTS
+        VERBATIM)
+endif()
+
 if(FLUID_BUILD_TESTS)
     include(FetchContent)
     FetchContent_Declare(
