@@ -75,7 +75,9 @@ void printUsage()
         "          fluid_app --play <fajl.pvd> [opcije prikaza]\n"
         "\n"
         "Simulacija (kao fluid_serial --viz):\n"
-        "  --impl serial|omp   --threads T   --schedule static|dynamic\n"
+        "  --impl serial|omp   podrazumijevano serial\n"
+        "  --threads T         samo omp; podrazumijevano sve logicke jezgre\n"
+        "  --schedule static|dynamic   samo omp; podrazumijevano static\n"
         "  --solver rb|jacobi  --omega W     --K iteracija   --set kljuc=vrijednost\n"
         "  --every K           frame za prikaz svaki K-ti korak (podrazumijevano kao izvoz scenarija)\n"
         "  --export on         uz to pisi .vti/.pvd za ParaView (--export-dir PUTANJA, podrazumijevano output)\n"
@@ -268,6 +270,7 @@ int main(int argc, char** argv)
         TriMesh                      mesh;
         ScenarioId                   id = ScenarioId::S1;
         std::string                  scenarioName;
+        std::string                  implLabel = "--play";
         int                          n = 0, steps = 0;
 
         if (!o.play.empty()) {
@@ -310,14 +313,21 @@ int main(int argc, char** argv)
             }
             if (o.impl != "serial" && o.impl != "omp") { std::fprintf(stderr, "--impl serial|omp\n"); return 3; }
             if (o.impl == "omp" && !openmpAvailable()) { std::fprintf(stderr, "Program je preveden bez OpenMP-a\n"); return 3; }
-            if (o.impl == "omp") {
-                setThreadCount(o.threads > 0 ? o.threads : maxThreadCount());
-                if (!o.schedule.empty() && !setLoopSchedule(o.schedule)) { std::fprintf(stderr, "--schedule static|dynamic\n"); return 1; }
+            // Kao fluid_serial: --threads/--schedule samo uz omp; podrazumijevano sve logicke jezgre i static.
+            if (o.impl == "serial" && (o.threads > 1 || !o.schedule.empty())) {
+                std::fprintf(stderr, "--threads i --schedule vrijede samo uz --impl omp\n");
+                return 1;
             }
+            if (o.impl == "omp") {
+                if (o.threads <= 0) o.threads = maxThreadCount();
+                if (o.schedule.empty()) o.schedule = "static";
+                setThreadCount(o.threads);
+                if (!setLoopSchedule(o.schedule)) { std::fprintf(stderr, "--schedule static|dynamic\n"); return 1; }
+            }
+            implLabel = o.impl == "omp" ? fmt("omp, %d niti, %s", o.threads, o.schedule.c_str()) : std::string("serial");
 
             scenarioName = cfg.name;
-            std::printf("fluid_app | %s | N = %d | %d koraka | %s%s\n", cfg.name.c_str(), n, steps, o.impl.c_str(),
-                o.impl == "omp" ? fmt(" (%d niti)", o.threads > 0 ? o.threads : maxThreadCount()).c_str() : "");
+            std::printf("fluid_app | %s | N = %d | %d koraka | %s\n", cfg.name.c_str(), n, steps, implLabel.c_str());
             std::printf("Pripremam scenarij (mreza prepreke se prenosi na mrezu simulacije)...\n");
             solver = std::make_unique<FluidSolver>(cfg);
             solver->setOpenMP(o.impl == "omp");
@@ -354,8 +364,8 @@ int main(int argc, char** argv)
         std::vector<float> c, theta;
         FrameStore::Info   info;
         auto statusLine = [&](std::size_t idx, std::size_t count) {
-            return fmt("%s | N = %d | t = %.3f s (korak %d) | frame %zu/%zu", scenarioName.c_str(), n, info.time, info.step,
-                idx + 1, count);
+            return fmt("%s | N = %d | %s | t = %.3f s (korak %d) | frame %zu/%zu", scenarioName.c_str(), n,
+                implLabel.c_str(), info.time, info.step, idx + 1, count);
         };
 
         if (offscreen) {
