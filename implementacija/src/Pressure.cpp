@@ -34,6 +34,30 @@ void FluidSolver::applyBoundaries() {
                 for (int i = 0; i < n; ++i)
                     if (g.blockedW(i, j, k)) g.w[g.idxW(i, j, k)] = 0.0f;
     }
+
+    // Aerotunel (S13): na zidovima x = 0 i x = 1 brzina je zadana (ulaz = izlaz = U) za svaku fluidnu celiju uz zid.
+    // Projekcija mijenja samo unutrasnje stranice (i = 1..n-1), pa ova vrijednost ostaje; pritisak na tim
+    // stranicama i dalje ima Neumannov uslov (udio au = 0), sto je ispravno za zadanu brzinu.
+    if (cfg_.tunnel.enabled) {
+        const float U = tunnelSpeed();
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j) {
+                g.u[g.idxU(0, j, k)] = g.solid[g.idxC(0, j, k)] ? 0.0f : U;
+                g.u[g.idxU(n, j, k)] = g.solid[g.idxC(n - 1, j, k)] ? 0.0f : U;
+            }
+    }
+}
+
+float FluidSolver::tunnelSpeed() const {
+    const auto& t = cfg_.tunnel;
+    if (!t.enabled) return 0.0f;
+    const float time = static_cast<float>(steps_) * cfg_.dt;
+    float r = 1.0f;
+    if (t.rampTime > 0.0f) {
+        const float x = std::min(1.0f, time / t.rampTime);
+        r = x * x * (3.0f - 2.0f * x);
+    }
+    return t.speed * r;
 }
 
 // Formula (7): d = [(u_{i+1} - u_i) + (v_{j+1} - v_j) + (w_{k+1} - w_k)] / h, sa udjelima otvorenosti
@@ -44,6 +68,7 @@ void FluidSolver::computeDivergence() {
     const Grid3D& g = grid_;
     const int     n = g.n();
     const float   invH = 1.0f / g.h();
+    const bool    tunnel = cfg_.tunnel.enabled;   // zidovi x su otvoreni (zadani tok), iako je au tamo 0
 
     // Svaka celija pise samo svoj div_[idx] i cita brzine sa svojih stranica.
 #pragma omp parallel for schedule(runtime) if(omp_)
@@ -58,7 +83,9 @@ void FluidSolver::computeDivergence() {
                 const std::size_t ul = g.idxU(i, j, k), ur = g.idxU(i + 1, j, k);
                 const std::size_t vl = g.idxV(i, j, k), vr = g.idxV(i, j + 1, k);
                 const std::size_t wl = g.idxW(i, j, k), wr = g.idxW(i, j, k + 1);
-                const float du = g.au[ur] * g.u[ur] - g.au[ul] * g.u[ul];
+                const float aul = (tunnel && i == 0) ? 1.0f : g.au[ul];
+                const float aur = (tunnel && i == n - 1) ? 1.0f : g.au[ur];
+                const float du = aur * g.u[ur] - aul * g.u[ul];
                 const float dv = g.av[vr] * g.v[vr] - g.av[vl] * g.v[vl];
                 const float dw = g.aw[wr] * g.w[wr] - g.aw[wl] * g.w[wl];
                 div_[idx] = (du + dv + dw) * invH;

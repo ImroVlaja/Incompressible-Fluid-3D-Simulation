@@ -6,7 +6,8 @@
 
 #include "HashNoise.h"
 
-// Izvor se ne mijenja kroz vrijeme, pa se njegove celije odrede jednom umjesto u svakom koraku.
+// Izvor se ne mijenja kroz vrijeme, pa se njegove celije odrede jednom umjesto u svakom koraku
+// (osim u S12, gdje izvor prati usta animiranog modela: tada svaki korak, vidi updateAnimation()).
 void FluidSolver::buildSourceCells() {
     sourceCells_.clear();
     gaussianCells_.clear();
@@ -43,34 +44,42 @@ void FluidSolver::buildSourceCells() {
             const double r2 = std::max(0.0, dx * dx + dy * dy + dz * dz - s * s);
             return std::max(g, taper * std::exp(-r2 / (sig * sig)));
             };
-        for (int k = 0; k < n; ++k)
-            for (int j = 0; j < n; ++j)
-                for (int i = 0; i < n; ++i) {
+        // Petlje idu samo kroz kvadar oko izvora: tezina >= 1e-3 znaci r <= sqrt(ln 1000) sigma ~ 2.63 sigma od centra,
+        // a uz mlaz jos najvise jetLength duz ose uz sirinu sigma (1 + jetSpread). Redoslijed (k, j, i) je isti kao
+        // kroz cijelu mrezu, pa su liste iste; S12 ih pravi u svakom koraku (izvor prati usta).
+        const double reach = 2.7 * gs.sigma * (jet ? 1.0 + gs.jetSpread : 1.0) + (jet ? gs.jetLength : 0.0) + h;
+        auto lo = [&](double c, int first) { return std::max(first, static_cast<int>(std::floor((c - reach) / h)) - 1); };
+        auto hi = [&](double c, int last) { return std::min(last, static_cast<int>(std::ceil((c + reach) / h)) + 1); };
+        const int i0 = lo(gs.cx, 0), i1 = hi(gs.cx, n), j0 = lo(gs.cy, 0), j1 = hi(gs.cy, n), k0 = lo(gs.cz, 0),
+            k1 = hi(gs.cz, n);
+        for (int k = k0; k <= std::min(k1, n - 1); ++k)
+            for (int j = j0; j <= std::min(j1, n - 1); ++j)
+                for (int i = i0; i <= std::min(i1, n - 1); ++i) {
                     const double g = weight((i + 0.5) * h, (j + 0.5) * h, (k + 0.5) * h);
                     if (g >= kMinWeight && grid_.isFluid(i, j, k)) {
                         gaussianCells_.push_back({ grid_.idxC(i, j, k), i, j, k, static_cast<float>(g) });
                         sourceCells_.push_back(grid_.idxC(i, j, k));
                     }
                 }
-        for (int k = 1; k < n; ++k)
-            for (int j = 0; j < n; ++j)
-                for (int i = 0; i < n; ++i) {
+        for (int k = std::max(k0, 1); k <= std::min(k1, n - 1); ++k)
+            for (int j = j0; j <= std::min(j1, n - 1); ++j)
+                for (int i = i0; i <= std::min(i1, n - 1); ++i) {
                     const double g = faceWeight((i + 0.5) * h, (j + 0.5) * h, k * h);
                     if (g >= kMinWeight && !grid_.blockedW(i, j, k))
                         gaussianFacesW_.push_back({ grid_.idxW(i, j, k), i, j, k, static_cast<float>(g) });
                 }
         // Stranice u (okomite na x): centar na (i h, (j + 0.5) h, (k + 0.5) h), i = 1..n-1
-        for (int k = 0; k < n; ++k)
-            for (int j = 0; j < n; ++j)
-                for (int i = 1; i < n; ++i) {
+        for (int k = k0; k <= std::min(k1, n - 1); ++k)
+            for (int j = j0; j <= std::min(j1, n - 1); ++j)
+                for (int i = std::max(i0, 1); i <= std::min(i1, n - 1); ++i) {
                     const double g = faceWeight(i * h, (j + 0.5) * h, (k + 0.5) * h);
                     if (g >= kMinWeight && !grid_.blockedU(i, j, k))
                         gaussianFacesU_.push_back({ grid_.idxU(i, j, k), i, j, k, static_cast<float>(g) });
                 }
         // Stranice v (okomite na y): centar na ((i + 0.5) h, j h, (k + 0.5) h), j = 1..n-1
-        for (int k = 0; k < n; ++k)
-            for (int j = 1; j < n; ++j)
-                for (int i = 0; i < n; ++i) {
+        for (int k = k0; k <= std::min(k1, n - 1); ++k)
+            for (int j = std::max(j0, 1); j <= std::min(j1, n - 1); ++j)
+                for (int i = i0; i <= std::min(i1, n - 1); ++i) {
                     const double g = faceWeight((i + 0.5) * h, j * h, (k + 0.5) * h);
                     if (g >= kMinWeight && !grid_.blockedV(i, j, k))
                         gaussianFacesV_.push_back({ grid_.idxV(i, j, k), i, j, k, static_cast<float>(g) });
@@ -86,6 +95,7 @@ void FluidSolver::buildSourceCells() {
 }
 
 void FluidSolver::applySource() {
+    if (cfg_.tunnel.enabled) injectTunnelDye();
     if (cfg_.gaussian.enabled) {
         applyGaussianSource();
         return;
@@ -94,6 +104,97 @@ void FluidSolver::applySource() {
         grid_.c[idx] = 1.0f;
         if (cfg_.useTemperature) grid_.theta[idx] = 1.0f;
     }
+}
+
+// Pruge boje na ulazu aerotunela (S13): c = 1 u prve dvije kolone celija (i = 0, 1) ako je centar celije unutar
+// pruge (|y - y_m| <= dyeWidth / 2, y_m = dyeSpacing (m + 1/2)) ili celija sadrzi y_m, i u sloju |z - 0.5| < dyeHalfDepth.
+void FluidSolver::injectTunnelDye() {
+    const auto& t = cfg_.tunnel;
+    if (!(t.dyeSpacing > 0.0f)) return;
+    const int    n = grid_.n();
+    const double h = grid_.h();
+    for (int k = 0; k < n; ++k) {
+        const double z = (k + 0.5) * h;
+        if (std::abs(z - 0.5) >= t.dyeHalfDepth) continue;
+        for (int j = 0; j < n; ++j) {
+            const double y = (j + 0.5) * h;
+            const double m = std::floor(y / t.dyeSpacing);
+            const double ym = t.dyeSpacing * (m + 0.5);
+            // Celija koja sadrzi sredinu pruge je uvijek obojena, pa nijedna pruga ne nestane kad je dyeWidth < h.
+            const bool containsCenter = ym >= j * h && ym < (j + 1) * h;
+            if (!containsCenter && std::abs(y - ym) > 0.5 * t.dyeWidth + 1e-9) continue;
+            for (int i = 0; i < std::min(2, n); ++i) {
+                const std::size_t idx = grid_.idxC(i, j, k);
+                if (!grid_.solid[idx]) grid_.c[idx] = 1.0f;
+            }
+        }
+    }
+}
+
+// Izvor koji korisnik crta misem (UserSource). Radi samo u kvadru oko oblaka (2.5 radius), serijski: to je
+// nekoliko hiljada celija, a isti redoslijed daje isti rezultat sa i bez OpenMP-a.
+void FluidSolver::applyUserSource() {
+    const UserSource& us = user_;
+    if (!us.active || !(us.radius > 0.0f)) return;
+    Grid3D&     g = grid_;
+    const int   n = g.n();
+    const float h = static_cast<float>(g.h());
+    const float dt = cfg_.dt;
+    const float reach = 2.5f * us.radius, reach2 = reach * reach, inv = 1.0f / (us.radius * us.radius);
+    // Indeksi uzoraka (celija ili stranica) sa koordinatom (idx + off) h u [c - reach, c + reach].
+    auto span = [&](float c, float off, int maxIdx, int& lo, int& hi) {
+        lo = std::max(0, static_cast<int>(std::floor((c - reach) / h - off)));
+        hi = std::min(maxIdx, static_cast<int>(std::ceil((c + reach) / h - off)));
+    };
+    auto weight = [&](float x, float y, float z) {
+        const float dx = x - us.pos.x, dy = y - us.pos.y, dz = z - us.pos.z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        return d2 > reach2 ? 0.0f : std::exp(-d2 * inv);
+    };
+    int i0, i1, j0, j1, k0, k1;
+    span(us.pos.x, 0.5f, n - 1, i0, i1);
+    span(us.pos.y, 0.5f, n - 1, j0, j1);
+    span(us.pos.z, 0.5f, n - 1, k0, k1);
+    for (int k = k0; k <= k1; ++k)
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const std::size_t idx = g.idxC(i, j, k);
+                if (g.solid[idx]) continue;
+                const float gw = weight((i + 0.5f) * h, (j + 0.5f) * h, (k + 0.5f) * h);
+                if (gw <= 0.0f) continue;
+                g.c[idx] = std::min(1.0f, g.c[idx] + gw * us.smokeRate * dt);
+                if (cfg_.useTemperature) g.theta[idx] = std::min(1.0f, g.theta[idx] + gw * us.thetaRate * dt);
+            }
+    if (!(us.push > 0.0f)) return;
+    // Stranice: u u (i h, (j+1/2) h, (k+1/2) h), v u ((i+1/2) h, j h, ...), w u (..., k h).
+    int a0, a1;
+    span(us.pos.x, 0.0f, n, a0, a1);
+    for (int k = k0; k <= k1; ++k)
+        for (int j = j0; j <= j1; ++j)
+            for (int i = a0; i <= a1; ++i) {
+                if (g.blockedU(i, j, k)) continue;
+                const float gw = weight(i * h, (j + 0.5f) * h, (k + 0.5f) * h) * us.push;
+                float& u = g.u[g.idxU(i, j, k)];
+                u += gw * (us.vel.x - u);
+            }
+    span(us.pos.y, 0.0f, n, a0, a1);
+    for (int k = k0; k <= k1; ++k)
+        for (int j = a0; j <= a1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                if (g.blockedV(i, j, k)) continue;
+                const float gw = weight((i + 0.5f) * h, j * h, (k + 0.5f) * h) * us.push;
+                float& v = g.v[g.idxV(i, j, k)];
+                v += gw * (us.vel.y - v);
+            }
+    span(us.pos.z, 0.0f, n, a0, a1);
+    for (int k = a0; k <= a1; ++k)
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                if (g.blockedW(i, j, k)) continue;
+                const float gw = weight((i + 0.5f) * h, (j + 0.5f) * h, k * h) * us.push;
+                float& w = g.w[g.idxW(i, j, k)];
+                w += gw * (us.vel.z - w);
+            }
 }
 
 // Sum ima razlicit seed za c, theta i brzinu, da ta tri polja ne dobiju istu sliku suma.
@@ -123,10 +224,11 @@ void FluidSolver::applyGaussianSource() {
         const double s = 0.55 * std::sin(ft) + 0.30 * std::sin(2.13 * ft + 1.7) + 0.15 * std::sin(4.37 * ft + 4.1);
         gust = std::max(0.0f, 1.0f + gs.gustAmplitude * static_cast<float>(s));
     }
-    const float smokeStep = gs.smokeRate * cfg_.dt * pulse * ramp * gust;
-    const float thetaStep = gs.thetaRate * cfg_.dt * pulse * ramp * gust;
+    // anim*Mul_: otvorenost usta i nalet vatre animiranog modela (S12), inace 1.
+    const float smokeStep = gs.smokeRate * cfg_.dt * pulse * ramp * gust * animSmokeMul_;
+    const float thetaStep = gs.thetaRate * cfg_.dt * pulse * ramp * gust * animThetaMul_;
     // Ciljna brzina: uz pulseInflow i ona prati puls (dah), a uz rampTime krece od nule.
-    const float inflowScale = ramp * gust * (gs.pulseInflow ? std::max(0.0f, pulse) : 1.0f);
+    const float inflowScale = ramp * gust * (gs.pulseInflow ? std::max(0.0f, pulse) : 1.0f) * animSpeedMul_;
     Grid3D& g = grid_;
 
     // Faza 1, B5: svaki uzorak ima svoj idx (listu pravi buildSourceCells, bez ponavljanja), a sum zavisi samo od

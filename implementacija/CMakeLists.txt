@@ -39,6 +39,8 @@ add_library(fluid_core STATIC
     src/FieldDump.cpp
     src/Mesh.cpp
     src/MeshVoxelizer.cpp
+    src/ModelAnimation.cpp
+    src/Probe.cpp
 )
 target_include_directories(fluid_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_definitions(fluid_core PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -195,7 +197,9 @@ if(FLUID_WITH_RENDER)
 
     add_executable(fluid_app
         src/app/app_main.cpp
+        src/render/AnimatedMesh.cpp
         src/render/FrameStore.cpp
+        src/render/MovieWriter.cpp
         src/render/PvdLoader.cpp
         src/render/SceneStyle.cpp
         src/render/Viewer.cpp)
@@ -222,7 +226,9 @@ if(FLUID_BUILD_TESTS)
     FetchContent_MakeAvailable(googletest)
 
     enable_testing()
-    add_executable(test_solver tests/test_solver.cpp tests/test_bench.cpp tests/test_viz.cpp tests/test_omp.cpp)
+    # AnimatedMesh (citac prikaz.bin) i MovieWriter (GIF/AVI) nemaju VTK zavisnosti, pa se testiraju i bez FLUID_WITH_RENDER.
+    add_executable(test_solver tests/test_solver.cpp tests/test_bench.cpp tests/test_viz.cpp tests/test_omp.cpp
+        src/render/AnimatedMesh.cpp src/render/MovieWriter.cpp)
     target_link_libraries(test_solver PRIVATE fluid_core GTest::gtest_main)
     fluid_copy_openmp_dll(test_solver)
     # testovi koji citaju modele (models/...) ne zavise od radnog foldera ctest-a

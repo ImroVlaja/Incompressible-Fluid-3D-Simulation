@@ -8,7 +8,21 @@
 #include "Grid3D.h"
 #include "Mesh.h"
 #include "MeshVoxelizer.h"
+#include "ModelAnimation.h"
 #include "SimConfig.h"
+
+// Izvor koji korisnik crta misem u fluid_app (izvan specifikacije). Dok je active, u svakom koraku se oko pos
+// (Gaussov oblak poluprecnika radius) dodaje dim i toplota, a brzina se privlaci ka vel (pokret misa):
+//   c += g smokeRate dt (najvise 1), theta += g thetaRate dt (najvise 1), u += g push (vel - u),  g = exp(-(r/radius)^2).
+struct UserSource {
+    bool  active = false;
+    Vec3  pos{ 0.5f, 0.5f, 0.5f };   // [m]
+    Vec3  vel{ 0.0f, 0.0f, 0.0f };   // [m/s]
+    float radius = 0.035f;           // [m]
+    float smokeRate = 30.0f;         // [1/s]
+    float thetaRate = 26.0f;         // [1/s], samo uz useTemperature
+    float push = 0.5f;               // udio razlike brzina po koraku u sredini oblaka
+};
 
 // Faze jednog koraka iz tabele 5 specifikacije, istim redoslijedom kao u step().
 enum class Phase { Source = 0, Advection, Forces, Boundaries, Divergence, Pressure, Projection, Diagnostics, Count };
@@ -118,6 +132,19 @@ public:
     const TriMesh& obstacleMesh() const { return mesh_; }
     const VoxelizeStats& meshStats() const { return meshStats_; }
 
+    // Animirani model (cfg.animation.enabled, S12): trenutni uzorak prepreke (-1 bez animacije), podaci animacije
+    // i faktor 0..1 kojim otvorenost usta mnozi dotok dima, toplote i brzinu mlaza.
+    int   animationSample() const { return animSample_; }
+    const ModelAnimation& animation() const { return anim_; }
+    float mouthScale() const { return animScale_; }
+    double fireBurstStart() const { return burstStart_; }
+    float  thetaMultiplier() const { return animThetaMul_; }
+    // Aerotunel (S13): trenutna brzina na ulazu/izlazu (0 bez tunela).
+    float  tunnelSpeed() const;
+    // Izvor koji crta korisnik (fluid_app, nacin crtanja). Primjenjuje se u fazi izvora svakog koraka dok je active.
+    void   setUserSource(const UserSource& s) { user_ = s; }
+    const UserSource& userSource() const { return user_; }
+
     // Iz zadnjeg computeDivergence().
     double maxAbsDivergence() const;
 
@@ -132,12 +159,16 @@ private:
     void buildInvDiag();
     void redBlackSweep(int color);   // 0 = crvene (i+j+k paran), 1 = crne
     void buildSourceCells();
+    void updateAnimation();              // prije izvora u svakom koraku (samo uz cfg.animation.enabled)
+    void setObstacleSample(int sample);  // prepreka iz uzorka animacije + ciscenje polja u novim cvrstim celijama
 
     void advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where, AdvectionScheme scheme);
     bool buildActiveMask(const std::vector<float>& src);
     template <Stagger Where>
     void advectFieldT(const std::vector<float>& src, std::vector<float>& dst, AdvectionScheme scheme);
     void applyGaussianSource();
+    void injectTunnelDye();
+    void applyUserSource();
     void restoreTotal(const std::vector<float>& before, std::vector<float>& after);
 
     // Tezine Gaussovog izvora racunaju se jednom na CPU-u, pa ih buduce implementacije mogu
@@ -173,6 +204,13 @@ private:
     TriMesh       mesh_;
     VoxelizeStats meshStats_;
     bool          maskBuilt_ = false;
+    ModelAnimation       anim_;
+    std::vector<TriMesh> animMeshes_;    // prepreka za svaki uzorak (ucitano jednom u konstruktoru)
+    int                  animSample_ = -1;
+    float                animScale_ = 1.0f;
+    double               burstStart_ = -1.0;   // [s] prvo otvaranje usta (nalet vatre); < 0 = nema
+    float                animSmokeMul_ = 1.0f, animThetaMul_ = 1.0f, animSpeedMul_ = 1.0f;
+    UserSource           user_;
     std::vector<std::uint8_t> active_;   // maska celija u kojima skalar treba advektovati (buildActiveMask)
     std::vector<float> invDiag_;   // 1 / sum(a) po celijama (samo uz djelimicne stranice)
     int steps_ = 0;

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "Probe.h"
 #include "BenchCsv.h"
 #include "FieldDump.h"
 #include "FluidSolver.h"
@@ -52,6 +54,9 @@ namespace {
         bool        tol = false;
         bool        info = false;
         bool        listImpl = false;
+        std::string probePath;          // --probe: t,u,v,w u tacki sonde u svakom koraku
+        bool        probeAtGiven = false;
+        double      probeX = 0.0, probeY = 0.0, probeZ = 0.0;
 
         // Prepreka zadana trouglastom mrezom (izvan specifikacije; zamjenjuje kuglu u scenariju).
         // --mesh zamjenjuje mrezu scenarija; --mesh-* opcije se pamte kao izmjene i primjenjuju
@@ -142,14 +147,17 @@ namespace {
 
     void printUsage() {
         std::fprintf(stderr,
-            "Upotreba: fluid_serial [S0..S11] [N] [broj_koraka] [opcije]\n"
+            "Upotreba: fluid_serial [S0..S14] [N] [broj_koraka] [opcije]\n"
             "Scenariji: S0-S4 iz specifikacije; samo za vizualizaciju (rade kao uz --viz):\n"
             "  S5 kap tinte u vodi | S6 dvije prepreke (models/baffles.obj) | S7 kamp (models/camp.obj)\n"
             "  S8 kamp, dim nize i sporije (models/camp.obj) | S9 hodnik i soba (models/soba)\n"
             "  S10 zmaj izdise dim kroz usta (models/zmaj.stl) | S11 cajnik, para iz sipke (models/cajnik.stl)\n"
+            "  S12 animirani zmaj, izvor prati usta (models/fatalis_anim, tools/prepare_fatalis.py)\n"
+            "  S13 aerotunel: stub u struji zraka, Karmanova vrtlozna staza (uz --probe: Strouhalov broj)\n"
+            "  S14 crtanje dimom (prazna kutija; dim se dodaje misem u fluid_app, tipka D)\n"
             "Simulacija i mjerenje:\n"
             "  --impl serial|omp|gpu         implementacija (ugradjeno: %s)\n"
-            "  --scenario S0..S11 --N N  --steps K   isto sto i pozicioni argumenti\n"
+            "  --scenario S0..S14 --N N  --steps K   isto sto i pozicioni argumenti\n"
             "  --K iteracije                 broj Jacobijevih iteracija (podrazumijevano 80)\n"
             "  --threads T                   broj niti (samo omp; podrazumijevano sve logicke jezgre)\n"
             "  --schedule static|dynamic     raspored petlji (samo omp; podrazumijevano static)\n"
@@ -263,6 +271,14 @@ namespace {
                 }
                 else if (key == "--dump") {
                     if (!parseStepList(val, o.dumpSteps)) { std::fprintf(stderr, "--dump: lista koraka, npr. 1,10,200\n"); return 1; }
+                }
+                else if (key == "--probe") {
+                    if (val.empty()) { std::fprintf(stderr, "--probe: prazna putanja\n"); return 1; }
+                    o.probePath = val;
+                }
+                else if (key == "--probe-at") {
+                    if (!parseTriple(val, o.probeX, o.probeY, o.probeZ)) { std::fprintf(stderr, "--probe-at: oblik x,y,z\n"); return 1; }
+                    o.probeAtGiven = true;
                 }
                 else if (key == "--dump-dir") {
                     if (val.empty()) { std::fprintf(stderr, "--dump-dir: prazna putanja\n"); return 1; }
@@ -659,8 +675,32 @@ int main(int argc, char** argv) {
         int  printedCount = 0;
         int  lastPrintedStep = 0;
         bool invalid = !d0.ok();
+        // Sonda (--probe): brzina u jednoj tacki u svakom koraku.
+        std::ofstream       probeFile;
+        std::vector<double> probeT, probeV;
+        const Vec3 probePoint = opt.probeAtGiven
+            ? Vec3{ static_cast<float>(opt.probeX), static_cast<float>(opt.probeY), static_cast<float>(opt.probeZ) }
+            : Vec3{ static_cast<float>(cfg.tunnel.probeX), static_cast<float>(cfg.tunnel.probeY),
+                    static_cast<float>(cfg.tunnel.probeZ) };
+        if (!opt.probePath.empty()) {
+            probeFile.open(opt.probePath);
+            if (!probeFile) {
+                std::fprintf(stderr, "Greska: ne mogu otvoriti %s\n", opt.probePath.c_str());
+                return kExitError;
+            }
+            probeFile << "t,u,v,w\n";
+        }
         for (int s = 0; s < steps && !invalid; ++s) {
             solver.step();
+            if (probeFile.is_open()) {
+                const Vec3   pv = solver.velocityAt(probePoint);
+                const double tt = solver.stepCount() * static_cast<double>(cfg.dt);
+                char line[96];
+                std::snprintf(line, sizeof line, "%.4f,%.6f,%.6f,%.6f\n", tt, pv.x, pv.y, pv.z);
+                probeFile << line;
+                probeT.push_back(tt);
+                probeV.push_back(pv.y);
+            }
             if (solver.diagnosticsCount() > printedCount) {
                 printedCount = solver.diagnosticsCount();
                 printDiagRow(solver.lastDiagnostics());
@@ -669,6 +709,20 @@ int main(int argc, char** argv) {
             }
             if (series && solver.stepCount() % opt.every == 0 && !writeFrame()) return kExitError;
             if (!writeDumpIfRequested()) return kExitError;
+        }
+
+        if (probeFile.is_open()) {
+            probeFile.close();
+            // Prva polovina (najvise 2 s) je prelazni period: vrtlozna staza se tek formira.
+            const double tEnd = probeT.empty() ? 0.0 : probeT.back();
+            const FrequencyEstimate fe = estimateFrequency(probeT, probeV, std::min(2.0, 0.5 * tEnd));
+            std::printf("Sonda (%.3f, %.3f, %.3f) -> %s: frekvencija v = %.3f Hz (%d prolazaka, amplituda %.3f m/s)\n",
+                probePoint.x, probePoint.y, probePoint.z, opt.probePath.c_str(), fe.frequency, fe.crossings, fe.amplitude);
+            if (cfg.tunnel.enabled && cfg.hasMesh && fe.frequency > 0.0) {
+                const double D = cfg.mesh.size, U = cfg.tunnel.speed;
+                std::printf("Strouhal: St = f D / U = %.3f * %.3f / %.3f = %.3f (eksperiment za stub: ~0.2)\n",
+                    fe.frequency, D, U, fe.frequency * D / U);
+            }
         }
 
         // Zadnji korak ne mora biti visekratnik diagnosticsEvery, pa se stanje na kraju mjeri posebno.

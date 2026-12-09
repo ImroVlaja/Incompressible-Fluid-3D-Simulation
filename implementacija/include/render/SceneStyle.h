@@ -20,7 +20,11 @@ struct VolumeLayerStyle {
 
 struct SceneStyle {
     std::string key;            // "zmaj", "cajnik", "opsta"
+    std::string title;          // naslov u prozoru i na slici (ASCII: ugradjeni font VTK-a)
     std::string modelVtp;       // obojeni model u models/ (prazno: siva mreza prepreke)
+    // Animirani model (S12): folder u models/ sa prikaz.bin (tools/prepare_fatalis.py). Kad postoji, crta se on
+    // (sa teksturama i krilima) umjesto mreze prepreke, u polozaju za vrijeme prikazanog frame-a.
+    std::string animatedDir;
     bool        fire = false;   // dim se dijeli na vatru i dim po starosti (theta / c)
     std::vector<VolumeLayerStyle> layers;   // za fire: {dim, vatra}; inace {c}
     double camPos[3] = {2.0, -1.6, 1.0};

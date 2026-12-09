@@ -10,7 +10,24 @@
 #include "Parallel.h"
 
 FluidSolver::FluidSolver(const SimConfig& cfg) : cfg_(cfg), grid_(cfg.n) {
-    if (cfg_.hasMesh) mesh_ = buildPlacedMesh(cfg_.mesh);   // baca izuzetak ako mreza nije valjana
+    if (cfg_.hasMesh && cfg_.animation.enabled) {
+        // Svi uzorci se ucitaju odmah (~80 x 4000 trouglova), pa korak ne ceka na disk.
+        anim_ = loadModelAnimation(cfg_.mesh.path);
+        MeshObstacle mc = cfg_.mesh;
+        mc.placed = true;
+        animMeshes_.reserve(anim_.meshPaths.size());
+        for (const std::string& path : anim_.meshPaths) {
+            mc.path = path;
+            animMeshes_.push_back(buildPlacedMesh(mc));
+        }
+        mesh_ = animMeshes_.front();
+        // Pocetak naleta vatre: prvi uzorak u kojem otvorenost predje sredinu izmedju openStart i openFull.
+        const double half = 0.5 * (cfg_.animation.openStart + cfg_.animation.openFull);
+        for (int s = 0; s < anim_.sampleCount(); ++s)
+            if (anim_.mouth[static_cast<std::size_t>(s)].open >= half) { burstStart_ = s * anim_.sampleDt; break; }
+    } else if (cfg_.hasMesh) {
+        mesh_ = buildPlacedMesh(cfg_.mesh);   // baca izuzetak ako mreza nije valjana
+    }
     div_.assign(grid_.cellCount(), 0.0f);
     pNew_.assign(grid_.cellCount(), 0.0f);
     u2_.assign(grid_.uCount(), 0.0f);
@@ -25,9 +42,14 @@ void FluidSolver::reset() {
     grid_.clearFields();
     std::fill(div_.begin(), div_.end(), 0.0f);
     std::fill(pNew_.begin(), pNew_.end(), 0.0f);
-    buildObstacleMask();
-    buildSourceCells();
     steps_ = 0;
+    if (cfg_.animation.enabled && cfg_.hasMesh) {
+        animSample_ = -1;          // updateAnimation() postavlja uzorak 0 i izvor
+        updateAnimation();
+    } else {
+        buildObstacleMask();
+        buildSourceCells();
+    }
     lastDiag_ = Diagnostics{};
     diagCount_ = 0;
     peakCfl_ = 0.0;
@@ -37,7 +59,11 @@ void FluidSolver::reset() {
 }
 
 void FluidSolver::step() {
-    timed(Phase::Source, [&] { applySource(); });
+    timed(Phase::Source, [&] {
+        if (cfg_.animation.enabled && cfg_.hasMesh) updateAnimation();
+        applySource();
+        applyUserSource();
+        });
     timed(Phase::Advection, [&] { advect(); });
     timed(Phase::Forces, [&] { applyForces(); });
     timed(Phase::Boundaries, [&] { applyBoundaries(); });
@@ -103,6 +129,55 @@ void FluidSolver::buildObstacleMask() {
     }
     grid_.fractionsFromMask();
     buildInvDiag();
+}
+
+// Animirani model (S12). Prepreka se mijenja samo kad vrijeme predje u novi uzorak (pri dt = 5 ms i 12 uzoraka/s
+// svakih ~17 koraka); brzina zida se ne zadaje (pokret je usporen, pa je zid skoro miran). Izvor prati usta
+// u svakom koraku (linearna interpolacija izmedju uzoraka).
+void FluidSolver::updateAnimation() {
+    const double t = static_cast<double>(steps_) * cfg_.dt;
+    const int    s = anim_.sampleAt(t);
+    if (s != animSample_) setObstacleSample(s);
+
+    const MouthState m = anim_.mouthAt(t);
+    auto&            gs = cfg_.gaussian;
+    gs.cx = m.x;
+    gs.cy = m.y;
+    gs.cz = m.z;
+    const float sp = cfg_.animation.mouthSpeed;
+    gs.inflowU = static_cast<float>(sp * m.dx);
+    gs.inflowV = static_cast<float>(sp * m.dy);
+    gs.inflowSpeed = static_cast<float>(sp * m.dz);
+    const double a = cfg_.animation.openStart, b = cfg_.animation.openFull;
+    const double x = b > a ? std::clamp((m.open - a) / (b - a), 0.0, 1.0) : (m.open >= a ? 1.0 : 0.0);
+    animScale_ = static_cast<float>(x * x * (3.0 - 2.0 * x));
+    double burst = 0.0;
+    if (burstStart_ >= 0.0 && t >= burstStart_ && cfg_.animation.burstTime > 0.0f)
+        burst = std::exp(-(t - burstStart_) / cfg_.animation.burstTime);
+    animSmokeMul_ = static_cast<float>(animScale_ * (1.0 + cfg_.animation.burstSmoke * burst));
+    animThetaMul_ = static_cast<float>(animScale_ * (1.0 + cfg_.animation.burstGain * burst));
+    animSpeedMul_ = static_cast<float>(animScale_ * (1.0 + cfg_.animation.burstSpeed * burst));
+    buildSourceCells();
+}
+
+void FluidSolver::setObstacleSample(int sample) {
+    mesh_ = animMeshes_[static_cast<std::size_t>(sample)];
+    meshStats_ = voxelizeMesh(mesh_, grid_, cfg_.mesh);
+    if (!grid_.hasFractions()) grid_.fractionsFromMask();
+    buildInvDiag();
+    maskBuilt_ = true;
+    animSample_ = sample;
+    // Celija koju je tijelo upravo zauzelo gubi dim, toplotu i pritisak (dim se ne "nosi" sa tijelom); celija koju
+    // je tijelo napustilo vec ima nule (ocistena je kad je postala cvrsta), pa krece kao mirni cisti zrak.
+    Grid3D& g = grid_;
+    const bool hasTheta = g.theta.size() == g.cellCount();
+    for (std::size_t idx = 0; idx < g.cellCount(); ++idx) {
+        if (!g.solid[idx]) continue;
+        g.c[idx] = 0.0f;
+        g.p[idx] = 0.0f;
+        if (hasTheta) g.theta[idx] = 0.0f;
+    }
+    applyBoundaries();   // brzina na stranicama koje su sada zatvorene = 0
 }
 
 const char* phaseName(Phase p) {

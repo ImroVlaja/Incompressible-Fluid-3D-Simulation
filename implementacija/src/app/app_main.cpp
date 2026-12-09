@@ -9,16 +9,22 @@
 //   fluid_app --play output/zmaj/fluid_S10_N64.pvd     pusti vec izvezene podatke
 //   fluid_app S10 64 200 --png zmaj.png       bez prozora: zadnji frame u PNG
 //   fluid_app S10 64 --png-dir renders/zmaj   bez prozora: svi frameovi u PNG (za video)
+//   fluid_app S12 64 --video zmaj.avi         bez prozora: video (AVI/MJPEG; .mp4 ako je ffmpeg na PATH-u)
+//   fluid_app --play out/fluid_S12_N64.pvd --gif zmaj.gif --orbit 10   GIF koji se polako okrece oko scene
+//   fluid_app S14 64 --impl omp                 crtanje dimom: D pa lijevi klik + vuci (radi bez kraja)
+//   fluid_app S13 64 --impl omp                 aerotunel; D crta dodatnu boju u struju
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -32,6 +38,7 @@
 #include "SimConfig.h"
 #include "VTKExporter.h"
 #include "render/FrameStore.h"
+#include "render/MovieWriter.h"
 #include "render/PvdLoader.h"
 #include "render/SceneStyle.h"
 #include "render/Viewer.h"
@@ -66,13 +73,21 @@ struct AppOptions {
     bool        fire = true, shade = true, box = false, gray = false;
     double      density = 1.0;
     double      maxRamMB = 3072.0;
+    std::string video, gif;                // snimanje bez prozora
+    double      gifScale = 0.5;            // GIF je manji (velicina fajla)
+    int         gifStep = 2;               // GIF: svaki k-ti frame
+    double      orbit = 0.0;               // [stepeni/s] okretanje kamere (u snimku i u prozoru)
+    int         camera = 1;                // pocetna kamera (1-4)
+    bool        demoBrush = false;         // cetkica sama crta osminku (primjer za S14 bez misa)
+    bool        hud = true, floor = true;
 };
 
 void printUsage()
 {
     std::printf(
-        "Upotreba: fluid_app [S0..S11] [N] [broj_koraka] [opcije]\n"
+        "Upotreba: fluid_app [S0..S14] [N] [broj_koraka] [opcije]\n"
         "          fluid_app --play <fajl.pvd> [opcije prikaza]\n"
+        "  S13 aerotunel (Karmanova staza)  |  S14 crtanje dimom misem (tipka D, radi bez kraja)\n"
         "\n"
         "Simulacija (kao fluid_serial --viz):\n"
         "  --impl serial|omp   podrazumijevano serial\n"
@@ -86,11 +101,18 @@ void printUsage()
         "  --play FAJL.pvd     pusti izvezene podatke umjesto racunanja\n"
         "  --png FAJL          bez prozora: jedan frame (--frame I, podrazumijevano zadnji) u PNG\n"
         "  --png-dir FOLDER    bez prozora: svi frameovi kao frame.0000.png ...\n"
+        "  --video FAJL        bez prozora: video svih frameova (.avi Motion-JPEG; .mp4 preko ffmpeg-a ako postoji)\n"
+        "  --gif FAJL          bez prozora: animirani GIF (--gif-scale 0.5, --gif-step 2 = svaki drugi frame)\n"
+        "  --orbit D           kamera se okrece D stepeni u sekundi (u snimku i u prozoru)\n"
+        "  --camera 1-4        pocetna kamera: glavna / lijevo / desno / odozgo\n"
         "  --fps F (30)  --size W H (1100 900)  --density X (1.0)  --no-fire  --no-shade  --box  --gray\n"
+        "  --no-hud  --no-floor   bez naslova i teksta / bez poda\n"
+        "  --demo-brush        cetkica sama crta osminku prvih 6 s (kao crtanje misem; za snimak S14)\n"
         "  --max-ram MB        najvise RAM-a za frameove (3072)\n"
         "\n"
-        "Tasteri: Space play/pauza, <- -> frame, Home pocetak, End uzivo/zadnji, + - brzina,\n"
-        "         R kamera, S slika (PNG), Q/Esc izlaz. Mis: rotacija, zum (tocak), pomjeranje (Shift).\n");
+        "Tasteri (H u prozoru prikazuje sve):\n"
+        "  Space play/pauza, <- -> frame, Home/End, + - brzina, L petlja, 1-4 kamera, R reset, O okretanje,\n"
+        "  F vatra, M model, P pod, B okvir, [ ] gustina, C bez HUD-a, S slika, V video, G GIF, Q izlaz.\n");
 }
 
 bool toInt(const std::string& s, int& out)
@@ -162,6 +184,15 @@ int parseArgs(int argc, char** argv, AppOptions& o)
         else if (a == "--no-fire") o.fire = false;
         else if (a == "--no-shade") o.shade = false;
         else if (a == "--box") o.box = true;
+        else if (a == "--video") { if (!next(o.video)) return 1; }
+        else if (a == "--gif") { if (!next(o.gif)) return 1; }
+        else if (a == "--gif-scale") { if (!next(v) || !toDouble(v, o.gifScale) || o.gifScale <= 0 || o.gifScale > 1) return 1; }
+        else if (a == "--gif-step") { if (!next(v) || !toInt(v, o.gifStep) || o.gifStep < 1) return 1; }
+        else if (a == "--orbit") { if (!next(v) || !toDouble(v, o.orbit)) return 1; }
+        else if (a == "--camera") { if (!next(v) || !toInt(v, o.camera) || o.camera < 1 || o.camera > 4) return 1; }
+        else if (a == "--no-hud") o.hud = false;
+        else if (a == "--no-floor") o.floor = false;
+        else if (a == "--demo-brush") o.demoBrush = true;
         else if (a == "--gray") o.gray = true;
         else if (a.rfind("--", 0) == 0) { std::fprintf(stderr, "Nepoznata opcija: %s\n", a.c_str()); return 1; }
         else o.pos.push_back(a);
@@ -189,6 +220,11 @@ struct SimJob {
     std::atomic<int>                 stepDone{0};
     std::atomic<bool>                stop{false}, done{false}, ramFull{false};
     std::atomic<double>              stepsPerSecond{0.0};
+    // Crtanje misem: glavna nit pise brush, nit simulacije ga preuzme prije svakog koraka.
+    std::mutex                       brushMutex;
+    UserSource                       brush;
+    bool                             ring = false;   // RAM pun: izbaci najstarije frameove (S14, bez kraja)
+    std::function<void(double, UserSource&)> script;  // --demo-brush: cetkica po vremenu simulacije
     std::mutex                       errorMutex;
     std::string                      error;
 
@@ -203,6 +239,8 @@ struct SimJob {
         const int     s = solver->stepCount();
         const double  t = s * static_cast<double>(solver->config().dt);
         static const std::vector<float> none;
+        if (store->bytes() >= maxBytes && ring && store->size() > 1)
+            store->dropOldest(std::max<std::size_t>(1, store->size() / 10));
         if (store->bytes() < maxBytes) store->add(s, t, g.c, solver->config().useTemperature ? g.theta : none);
         else ramFull = true;
         if (series && !series->writeFrame(g, s, t)) fail("ne mogu upisati frame za ParaView");
@@ -214,6 +252,11 @@ struct SimJob {
             int lastKept = 0, nextReport = steps / 10;
             const auto t0 = Clock::now();
             for (int s = 0; s < steps && !stop; ++s) {
+                {
+                    std::lock_guard<std::mutex> lock(brushMutex);
+                    if (script) script(solver->stepCount() * static_cast<double>(solver->config().dt), brush);
+                    solver->setUserSource(brush);
+                }
                 solver->step();
                 const int done_ = solver->stepCount();
                 stepDone = done_;
@@ -253,6 +296,78 @@ std::string fmt(const char* f, ...)
     return buf;
 }
 
+bool endsWith(const std::string& s, const std::string& suf)
+{
+    if (s.size() < suf.size()) return false;
+    std::string t = s.substr(s.size() - suf.size());
+    for (char& ch : t) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return t == suf;
+}
+
+// Snimanje svih frameova iz FrameStore-a u video ili GIF. showFrame(i) postavlja scenu za frame i
+// (polja, model, tekst); poziva se i iz prozora (tasteri V, G) i bez prozora (--video, --gif).
+// Vraca putanju napravljenog fajla (prazno = greska).
+std::string recordMovie(Viewer& viewer, const std::function<void(std::size_t)>& showFrame, std::size_t count,
+                        const std::string& path, bool gif, double fps, double orbitDegPerSec, double gifScale,
+                        int gifStep, const std::function<void(std::size_t, std::size_t)>& progress)
+{
+    if (count == 0) return {};
+    const int    step = gif ? std::max(1, gifStep) : 1;
+    const double outFps = fps / step;
+    const double orbitPerFrame = orbitDegPerSec / outFps;
+    const bool   mp4 = !gif && endsWith(path, ".mp4");
+    const std::string aviPath = mp4 ? path.substr(0, path.size() - 4) + ".avi" : path;
+
+    GifWriter      gw;
+    MjpegAviWriter aw;
+    std::vector<std::uint8_t> rgb, small, jpg;
+    bool opened = false, ok = true;
+    viewer.setRecording(true);
+    std::size_t done = 0;
+    const std::size_t total = (count + step - 1) / step;
+    for (std::size_t i = 0; i < count && ok; i += static_cast<std::size_t>(step)) {
+        showFrame(i);
+        if (orbitPerFrame != 0.0 && i > 0) viewer.orbit(orbitPerFrame);
+        if (gif) {
+            int w = 0, h = 0, sw = 0, sh = 0;
+            if (!viewer.grabRgb(rgb, w, h)) { ok = false; break; }
+            downscaleRgb(rgb, w, h, gifScale, small, sw, sh);
+            if (!opened) { if (!gw.open(path, sw, sh, outFps)) { ok = false; break; } opened = true; }
+            ok = gw.addFrame(small.data());
+        } else {
+            if (!viewer.grabJpeg(jpg, 92)) { ok = false; break; }
+            if (!opened) {
+                std::vector<std::uint8_t> tmp;
+                int w = 0, h = 0;
+                viewer.grabRgb(tmp, w, h);
+                if (!aw.open(aviPath, w, h, outFps)) { ok = false; break; }
+                opened = true;
+            }
+            ok = aw.addJpeg(jpg.data(), jpg.size());
+        }
+        ++done;
+        if (progress) progress(done, total);
+    }
+    ok = (gif ? gw.close() : aw.close()) && ok && opened;
+    viewer.setRecording(false);
+    if (!ok) return {};
+    if (!mp4) return path;
+    const std::string ff = findFfmpeg();
+    if (ff.empty()) {
+        std::printf("ffmpeg nije na PATH-u: napravljen je AVI umjesto MP4 (%s)\n", aviPath.c_str());
+        return aviPath;
+    }
+    const std::string cmd = "\"\"" + ff + "\" -y -loglevel error -i \"" + aviPath +
+        "\" -c:v libx264 -pix_fmt yuv420p -crf 18 -movflags +faststart \"" + path + "\"\"";
+    if (std::system(cmd.c_str()) == 0 && fs::exists(path)) {
+        std::error_code ec;
+        fs::remove(aviPath, ec);
+        return path;
+    }
+    std::printf("ffmpeg nije uspio; ostaje AVI %s\n", aviPath.c_str());
+    return aviPath;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -262,7 +377,7 @@ int main(int argc, char** argv)
         const int parsed = parseArgs(argc, argv, o);
         if (parsed == 2) { printUsage(); return 0; }
         if (parsed != 0) { printUsage(); return 1; }
-        const bool offscreen = !o.png.empty() || !o.pngDir.empty();
+        const bool offscreen = !o.png.empty() || !o.pngDir.empty() || !o.video.empty() || !o.gif.empty();
 
         FrameStore                   store;
         std::unique_ptr<FluidSolver> solver;
@@ -338,6 +453,20 @@ int main(int argc, char** argv)
             job.every = o.every > 0 ? o.every : std::max(1, cfg.exportEvery);
             job.store = &store;
             job.maxBytes = o.maxRamMB * 1048576.0;
+            job.ring = steps >= 100000;   // S14: radi bez kraja
+            if (o.demoBrush) {
+                // Osminka u ravni y = 0.5 (ravan crtanja kamere S14), period 3 s, dva puta; brzina je izvod putanje.
+                job.script = [](double t, UserSource& b) {
+                    const double w = 2.0 * 3.141592653589793 / 3.0;
+                    b.active = t < 6.0;
+                    b.pos = {static_cast<float>(0.5 + 0.28 * std::sin(w * t)), 0.5f,
+                             static_cast<float>(0.40 + 0.16 * std::sin(2.0 * w * t))};
+                    b.vel = {static_cast<float>(0.28 * w * std::cos(w * t)), 0.0f,
+                             static_cast<float>(0.32 * w * std::cos(2.0 * w * t))};
+                    b.radius = 0.035f;
+                    b.push = 0.5f;
+                };
+            }
             if (o.exportOn) {
                 VtiWriteOptions vti;
                 vti.encoding = VTKExporter::zlibAvailable() ? VtkEncoding::Zlib : VtkEncoding::Raw;
@@ -359,13 +488,15 @@ int main(int argc, char** argv)
         vo.offscreen = offscreen;
         vo.box = o.box;
         vo.gray = o.gray;
+        vo.hud = o.hud;
+        vo.floor = o.floor;
         vo.modelsDir = fs::exists("models") ? std::string("models") : (fs::path(FLUID_SOURCE_DIR) / "models").string();
 
         std::vector<float> c, theta;
         FrameStore::Info   info;
         auto statusLine = [&](std::size_t idx, std::size_t count) {
-            return fmt("%s | N = %d | %s | t = %.3f s (korak %d) | frame %zu/%zu", scenarioName.c_str(), n,
-                implLabel.c_str(), info.time, info.step, idx + 1, count);
+            return fmt("t = %.2f s   |   korak %d   |   frame %zu / %zu\nN = %d  (%d^3 celija)   |   %s", info.time,
+                info.step, idx + 1, count, n, n, implLabel.c_str());
         };
 
         if (offscreen) {
@@ -378,9 +509,11 @@ int main(int argc, char** argv)
             }
             if (store.size() == 0) { std::fprintf(stderr, "Nema frameova\n"); return 1; }
             Viewer viewer(style, n, mesh, vo);
+            viewer.cameraPreset(o.camera);
             auto renderOne = [&](std::size_t i, const std::string& path) {
                 store.get(i, c, theta, info);
                 viewer.showFrame(c, theta);
+                viewer.setModelTime(info.time);
                 viewer.setStatus(statusLine(i, store.size()));
                 const auto t0 = Clock::now();
                 const bool ok = viewer.savePng(path);
@@ -397,11 +530,33 @@ int main(int argc, char** argv)
                 for (std::size_t i = 0; i < store.size(); ++i)
                     if (!renderOne(i, (fs::path(o.pngDir) / fmt("frame.%04zu.png", i)).string())) return 1;
             }
+            auto setFrame = [&](std::size_t i) {
+                store.get(i, c, theta, info);
+                viewer.showFrame(c, theta);
+                viewer.setModelTime(info.time);
+                viewer.setStatus(statusLine(i, store.size()));
+            };
+            auto report = [](std::size_t d, std::size_t t) {
+                if (d == t || d % 10 == 0) { std::printf("  snimam %zu/%zu\r", d, t); std::fflush(stdout); }
+            };
+            for (int pass = 0; pass < 2; ++pass) {
+                const bool        gif = pass == 1;
+                const std::string& out = gif ? o.gif : o.video;
+                if (out.empty()) continue;
+                viewer.cameraPreset(o.camera);
+                const auto t0 = Clock::now();
+                const std::string made = recordMovie(viewer, setFrame, store.size(), out, gif, o.fps, o.orbit,
+                    o.gifScale, o.gifStep, report);
+                if (made.empty()) { std::fprintf(stderr, "\nNe mogu snimiti %s\n", out.c_str()); return 1; }
+                std::printf("\n%s: %s (%.1f MB, %.1f s)\n", gif ? "GIF" : "Video", fs::absolute(made).string().c_str(),
+                    fs::file_size(made) / 1048576.0, std::chrono::duration<double>(Clock::now() - t0).count());
+            }
             return 0;
         }
 
         // --- interaktivno: simulacija u svojoj niti, prikaz u glavnoj ---
         Viewer      viewer(style, n, mesh, vo);
+        viewer.cameraPreset(o.camera);
         std::thread worker;
         if (solver) worker = std::thread([&] { job.run(); });
 
@@ -410,13 +565,35 @@ int main(int argc, char** argv)
         bool   playing = !solver;                     // --play: odmah pusti
         bool   doneHandled = !solver;
         double speed = 1.0, acc = 0.0;
+        bool   loop = true;
+        double orbitSpeed = o.orbit;                  // [stepeni/s]; O ukljucuje 12 stepeni/s
         auto   last = Clock::now();
+        auto   toastUntil = Clock::now();
+        bool   toastOn = false;
         std::string shownStatus;
         int    shownCount = -1;
+        PlayBadge shownBadge = PlayBadge::None;
+        std::string shownBadgeText;
+        auto toast = [&](const std::string& text, double seconds = 2.5) {
+            viewer.setToast(text);
+            toastOn = true;
+            toastUntil = Clock::now() + std::chrono::milliseconds(static_cast<int>(seconds * 1000));
+        };
+        if (vo.hud) toast("H  -  pomoc i sve kontrole", 4.0);
+
+        // Crtanje misem (D): tacka i brzina cetkice. Brzina = pomak misa u prostoru / vrijeme na satu, izgladjena i
+        // ogranicena; kad mis miruje, cetkica samo dodaje dim (bez guranja), pa topao dim slobodno ide gore.
+        const float kBrushRadius = 0.035f;
+        bool        brushDirty = false;
+        double      brushLast[3] = {0.5, 0.5, 0.5};
+        Vec3        brushVel{0.0f, 0.0f, 0.0f};
+        auto        brushTime = Clock::now();
+        std::size_t seenDropped = 0;
 
         auto show = [&](int i) {
             if (!store.get(static_cast<std::size_t>(i), c, theta, info)) return;
             viewer.showFrame(c, theta);
+            viewer.setModelTime(info.time);
             cur = i;
         };
 
@@ -427,7 +604,14 @@ int main(int argc, char** argv)
             last = now;
             const int  count = static_cast<int>(store.size());
             const bool running = !job.done;
-            bool changed = false;
+            bool changed = brushDirty;
+            brushDirty = false;
+            // S14: najstariji frameovi su izbaceni, pa se indeks prikazanog pomjera.
+            const std::size_t dropped = store.dropped();
+            if (dropped != seenDropped) {
+                if (cur >= 0) cur = std::max(0, cur - static_cast<int>(dropped - seenDropped));
+                seenDropped = dropped;
+            }
 
             if (!doneHandled && job.done) {
                 doneHandled = true;
@@ -445,18 +629,21 @@ int main(int argc, char** argv)
                     target = cur + adv;
                     if (target >= count) {
                         if (running) { follow = true; target = count - 1; }
-                        else target %= count;
+                        else if (loop) target %= count;
+                        else { target = count - 1; playing = false; }
                     }
                 }
                 if (target != cur) { show(target); changed = true; }
             }
 
             std::string st = count > 0 ? statusLine(static_cast<std::size_t>(cur), static_cast<std::size_t>(count))
-                                       : fmt("%s | N = %d", scenarioName.c_str(), n);
-            st += follow ? "  [UZIVO]" : (playing ? fmt("  [PLAY %gx]", speed) : std::string("  [PAUZA]"));
-            if (running)
-                st += fmt("\nRacunam: korak %d/%d (%.0f %%) | %.2f koraka/s", job.stepDone.load(), job.steps,
+                                       : fmt("N = %d   |   %s", n, implLabel.c_str());
+            if (running && job.ring)
+                st += fmt("\nRacunam:  korak %d (bez kraja)   |   %.1f koraka/s", job.stepDone.load(), job.stepsPerSecond.load());
+            else if (running)
+                st += fmt("\nRacunam:  korak %d / %d  (%.0f %%)   |   %.1f koraka/s", job.stepDone.load(), job.steps,
                     job.steps > 0 ? 100.0 * job.stepDone.load() / job.steps : 100.0, job.stepsPerSecond.load());
+            if (viewer.paintMode()) st += "\nCRTANJE:  lijevi klik + vuci   |   D = nazad na kameru";
             if (job.ramFull) st += "\nRAM limit za frameove je dostignut (--max-ram); novi frameovi se ne cuvaju";
             if (st != shownStatus || count != shownCount) {
                 viewer.setStatus(st);
@@ -465,6 +652,17 @@ int main(int argc, char** argv)
                 shownCount = count;
                 changed = true;
             }
+            const PlayBadge badge = follow ? PlayBadge::Live : (playing ? PlayBadge::Play : PlayBadge::Pause);
+            const std::string badgeText = follow ? std::string("UZIVO")
+                : (playing ? fmt("PLAY  %gx%s", speed, loop ? "" : "  (bez petlje)") : std::string("PAUZA"));
+            if (badge != shownBadge || badgeText != shownBadgeText) {
+                viewer.setBadge(badge, badgeText);
+                shownBadge = badge;
+                shownBadgeText = badgeText;
+                changed = true;
+            }
+            if (toastOn && now >= toastUntil) { viewer.setToast(""); toastOn = false; changed = true; }
+            if (orbitSpeed != 0.0) { viewer.orbit(orbitSpeed * dt); changed = true; }
             if (changed) viewer.render();
         };
         cb.onKey = [&](const std::string& k) {
@@ -487,15 +685,113 @@ int main(int argc, char** argv)
                 speed = std::max(0.125, speed / 2.0);
             } else if (k == "r" || k == "R") {
                 viewer.resetCamera();
+                orbitSpeed = 0.0;
+                toast("Kamera vracena");
+            } else if (k.size() == 1 && k[0] >= '1' && k[0] <= '4') {
+                viewer.cameraPreset(k[0] - '0');
+                static const char* names[] = {"glavna", "lijevo", "desno", "odozgo"};
+                toast(fmt("Kamera: %s", names[k[0] - '1']));
+            } else if (k == "o" || k == "O") {
+                orbitSpeed = orbitSpeed != 0.0 ? 0.0 : (o.orbit != 0.0 ? o.orbit : 12.0);
+                toast(orbitSpeed != 0.0 ? "Okretanje kamere: ukljuceno" : "Okretanje kamere: iskljuceno");
+            } else if (k == "d" || k == "D") {
+                if (!solver) toast("Crtanje radi samo dok simulacija racuna (ne uz --play)", 3.5);
+                else if (job.done) toast("Simulacija je zavrsena; za crtanje bez kraja pokreni S14", 3.5);
+                else {
+                    viewer.setPaintMode(!viewer.paintMode());
+                    if (viewer.paintMode()) { follow = true; playing = false; }
+                    toast(viewer.paintMode() ? "Crtanje dimom: lijevi klik + vuci (D = nazad na kameru)"
+                                             : "Crtanje iskljuceno: mis okrece kameru", 3.0);
+                }
+            } else if (k == "l" || k == "L") {
+                loop = !loop;
+                toast(loop ? "Petlja: ukljucena" : "Petlja: iskljucena (staje na kraju)");
+            } else if (k == "h" || k == "H" || k == "F1") {
+                viewer.toggleHelp();
+            } else if (k == "c" || k == "C") {
+                viewer.setHudVisible(!viewer.hudVisible());
+            } else if (k == "b" || k == "B") {
+                toast(viewer.toggleBox() ? "Okvir: ukljucen" : "Okvir: iskljucen");
+            } else if (k == "p" || k == "P") {
+                toast(viewer.toggleFloor() ? "Pod: ukljucen" : "Pod: iskljucen");
+            } else if (k == "m" || k == "M") {
+                toast(viewer.toggleModel() ? "Model: ukljucen" : "Model: sakriven");
+            } else if (k == "f" || k == "F") {
+                if (!style.fire) toast("Ova scena nema vatru");
+                else toast(viewer.toggleFire() ? "Vatra: ukljucena" : "Vatra: sakrivena (samo dim)");
+            } else if (k == "bracketleft" || k == "bracketright") {
+                viewer.setDensity(viewer.density() * (k == "bracketright" ? 1.25 : 0.8));
+                toast(fmt("Gustina dima: %.2fx", viewer.density()));
             } else if (k == "s" || k == "S") {
                 const std::string path = fmt("fluid_app_%s_N%d_%06d.png", scenarioName.c_str(), n, info.step);
-                if (viewer.savePng(path)) std::printf("Slika: %s\n", fs::absolute(path).string().c_str());
+                if (viewer.savePng(path)) {
+                    std::printf("Slika: %s\n", fs::absolute(path).string().c_str());
+                    toast("Slika: " + path);
+                }
+            } else if (k == "v" || k == "V" || k == "g" || k == "G") {
+                const bool gif = k == "g" || k == "G";
+                if (count == 0) { toast("Nema frameova za snimanje"); viewer.render(); return; }
+                if (!job.done) toast("Simulacija jos radi: snimam frameove koji postoje", 3.0);
+                const bool wasPlaying = playing, wasFollow = follow;
+                playing = follow = false;
+                const int  keep = cur;
+                const std::string ext = gif ? ".gif" : (findFfmpeg().empty() ? ".avi" : ".mp4");
+                const std::string path = fmt("fluid_app_%s_N%d", scenarioName.c_str(), n) + ext;
+                std::printf("Snimam %s (%d frameova)...\n", path.c_str(), count);
+                auto setFrame = [&](std::size_t i) { show(static_cast<int>(i)); viewer.setStatus(statusLine(i, count)); };
+                auto report = [&](std::size_t d, std::size_t t) {
+                    if (d == t || d % 10 == 0) { std::printf("  %zu/%zu\r", d, t); std::fflush(stdout); }
+                };
+                const std::string made = recordMovie(viewer, setFrame, static_cast<std::size_t>(count), path, gif,
+                    o.fps, orbitSpeed, o.gifScale, o.gifStep, report);
+                if (keep >= 0) show(keep);
+                playing = wasPlaying;
+                follow = wasFollow;
+                if (made.empty()) toast("Snimanje nije uspjelo", 4.0);
+                else {
+                    std::printf("\n%s: %s\n", gif ? "GIF" : "Video", fs::absolute(made).string().c_str());
+                    toast(fmt("%s sacuvan: %s (%.1f MB)", gif ? "GIF" : "Video", made.c_str(),
+                        fs::file_size(made) / 1048576.0), 5.0);
+                }
             } else if (k == "q" || k == "Q" || k == "Escape") {
                 viewer.quit();
                 return;
             }
             shownStatus.clear();   // osvjezi tekst i sliku u sljedecem ticku
             viewer.render();
+        };
+        cb.onPaint = [&](int phase, double x, double y, double z) {
+            const double lo = 0.04, hi = 0.96;   // cetkica ostaje u kutiji
+            const double p[3] = {std::clamp(x, lo, hi), std::clamp(y, lo, hi), std::clamp(z, lo, hi)};
+            const auto   now = Clock::now();
+            if (phase == 0) {
+                brushVel = {0.0f, 0.0f, 0.0f};
+                follow = true;
+                playing = false;
+            } else if (phase == 1) {
+                const double dt = std::chrono::duration<double>(now - brushTime).count();
+                if (dt < 0.004) return;   // previse cesti dogadjaji: brzina bi bila sum
+                // Mis se krece "na satu", a simulacija sporije od stvarnog vremena: brzina se smanji (0.6) i ogranici.
+                Vec3 raw{static_cast<float>(0.6 * (p[0] - brushLast[0]) / dt), static_cast<float>(0.6 * (p[1] - brushLast[1]) / dt),
+                         static_cast<float>(0.6 * (p[2] - brushLast[2]) / dt)};
+                const float len = std::sqrt(raw.x * raw.x + raw.y * raw.y + raw.z * raw.z);
+                if (len > 1.5f) { raw.x *= 1.5f / len; raw.y *= 1.5f / len; raw.z *= 1.5f / len; }
+                brushVel = {0.6f * brushVel.x + 0.4f * raw.x, 0.6f * brushVel.y + 0.4f * raw.y, 0.6f * brushVel.z + 0.4f * raw.z};
+            }
+            brushTime = now;
+            for (int i = 0; i < 3; ++i) brushLast[i] = p[i];
+            {
+                std::lock_guard<std::mutex> lock(job.brushMutex);
+                UserSource& b = job.brush;
+                b.active = phase != 2;
+                b.pos = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+                b.vel = brushVel;
+                b.radius = kBrushRadius;
+                const float speed = std::sqrt(brushVel.x * brushVel.x + brushVel.y * brushVel.y + brushVel.z * brushVel.z);
+                b.push = 0.5f * std::min(1.0f, speed / 0.3f);
+            }
+            viewer.setBrushMarker(phase != 2, p, kBrushRadius);
+            brushDirty = true;
         };
         cb.onSlider = [&](int i) {
             follow = playing = false;

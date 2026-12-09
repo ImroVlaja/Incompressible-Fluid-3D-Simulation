@@ -62,6 +62,8 @@ std::vector<Case> cases() {
     v.push_back({ "S2_viz_rb_drvo", tree });
     v.push_back({ "S9", withModel(makeScenario(ScenarioId::S9, kN)) });
     v.push_back({ "S10", withModel(makeScenario(ScenarioId::S10, kN)) });
+    v.push_back({ "S12", withModel(makeScenario(ScenarioId::S12, kN)) });   // animirana prepreka, izvor prati usta
+    v.push_back({ "S13", makeScenario(ScenarioId::S13, kN) });   // aerotunel: ulaz/izlaz kroz zidove x, pruge boje
     return v;
 }
 

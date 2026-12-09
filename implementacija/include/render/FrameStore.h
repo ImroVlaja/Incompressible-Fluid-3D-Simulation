@@ -24,6 +24,10 @@ public:
     Info info(std::size_t i) const;
     // Vraca false ako frame ne postoji. theta ostaje prazan ako frame nema temperaturu.
     bool get(std::size_t i, std::vector<float>& c, std::vector<float>& theta, Info& info) const;
+    // Izbaci najstarijih count frameova (rad "bez kraja", S14): indeksi ostalih se smanje za count.
+    // dropped() je ukupan broj izbacenih od pocetka, da prikaz moze pomjeriti svoj indeks.
+    void        dropOldest(std::size_t count);
+    std::size_t dropped() const;
 
 private:
     struct Frame {
@@ -34,4 +38,5 @@ private:
     mutable std::mutex mutex_;
     std::vector<Frame> frames_;
     std::size_t        bytes_ = 0;
+    std::size_t        dropped_ = 0;
 };

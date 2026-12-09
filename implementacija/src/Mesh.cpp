@@ -339,6 +339,7 @@ TriMesh loadMesh(const std::string& spec) {
 
 TriMesh buildPlacedMesh(const MeshObstacle& cfg) {
     TriMesh mesh = loadMesh(cfg.path);
+    if (cfg.placed) return mesh;
 
     const double rot = cfg.rotZDeg * kPi / 180.0;
     const double cr = std::cos(rot), sr = std::sin(rot);
@@ -353,7 +354,7 @@ TriMesh buildPlacedMesh(const MeshObstacle& cfg) {
     const double     scale = cfg.size / ext;
     const MeshPoint  c = b.center();
     for (MeshPoint& p : mesh.v)
-        p = {(p.x - c.x) * scale + cfg.cx, (p.y - c.y) * scale + cfg.cy, (p.z - c.z) * scale + cfg.cz};
+        p = {(p.x - c.x) * scale + cfg.cx, (p.y - c.y) * scale + cfg.cy, (p.z - c.z) * scale * cfg.stretchZ + cfg.cz};
     return mesh;
 }
 

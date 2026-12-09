@@ -47,6 +47,22 @@ std::size_t FrameStore::bytes() const
     return bytes_;
 }
 
+void FrameStore::dropOldest(std::size_t count)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    count = std::min(count, frames_.size());
+    for (std::size_t i = 0; i < count; ++i)
+        bytes_ -= (frames_[i].c.size() + frames_[i].theta.size()) * sizeof(std::uint16_t);
+    frames_.erase(frames_.begin(), frames_.begin() + static_cast<std::ptrdiff_t>(count));
+    dropped_ += count;
+}
+
+std::size_t FrameStore::dropped() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return dropped_;
+}
+
 FrameStore::Info FrameStore::info(std::size_t i) const
 {
     std::lock_guard<std::mutex> lock(mutex_);

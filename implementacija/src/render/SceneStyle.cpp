@@ -31,11 +31,38 @@ void setCamera(SceneStyle& s, double px, double py, double pz, double fx, double
 SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
 {
     SceneStyle s;
+    static const char* const kTitles[] = {
+        "S0 - Test (miran fluid)", "S1 - Dim iz izvora", "S2 - Dim oko prepreke", "S3 - Topao dim",
+        "S4 - Uzgon bez izvora", "S5 - Kap tinte u vodi", "S6 - Dvije prepreke", "S7 - Logorska vatra",
+        "S8 - Logorska vatra (nizak dim)", "S9 - Hodnik i soba", "S10 - Zmaj izdise vatru", "S11 - Cajnik i para",
+        "S12 - Zmaj u pokretu", "S13 - Aerotunel (Karmanova staza)",
+        "S14 - Crtanje dimom (D)"};
+    const int idx = static_cast<int>(id);
+    s.title = idx >= 0 && idx < static_cast<int>(sizeof kTitles / sizeof kTitles[0]) ? kTitles[idx] : "fluid_app";
     switch (id) {
         case ScenarioId::S10:
             s.key = "zmaj";
             s.modelVtp = "zmaj_boja.vtp";
             setCamera(s, 2.05, -1.55, 0.95, 0.55, 0.48, 0.40, 28.0);
+            s.fire = fire;
+            break;
+        case ScenarioId::S12:
+            // Animirani zmaj (models/fatalis_anim): glava je oko (0.40, 0.45, 0.18) i gleda prema uglu (0, 0);
+            // dah zamahuje od pravca -x do pravca -y. Kamera gleda okomito na tijelo, sa strane (-x, +y).
+            s.key = "zmaj_anim";
+            s.animatedDir = "fatalis_anim";
+            setCamera(s, -0.62, 1.50, 0.78, 0.36, 0.40, 0.25, 30.0);
+            s.fire = fire;
+            break;
+        case ScenarioId::S13:
+            // Aerotunel: zrak tece po +x, pruge boje su u sloju oko z = 0.5. Kosi pogled odozgo, iz smjera -y.
+            s.key = "aerotunel";
+            setCamera(s, 0.56, 0.02, 2.30, 0.54, 0.47, 0.45, 36.0);
+            break;
+        case ScenarioId::S14:
+            // Crtanje dimom: pogled sprijeda, ravan crtanja (kroz fokus, okomita na pogled) je sredina kutije.
+            s.key = "crtanje";
+            setCamera(s, 0.5, -1.75, 0.62, 0.5, 0.5, 0.45, 32.0);
             s.fire = fire;
             break;
         case ScenarioId::S11:

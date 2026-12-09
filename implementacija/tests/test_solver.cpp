@@ -190,7 +190,10 @@ TEST(SimConfig, ParseScenario) {
     EXPECT_EQ(parseScenario("S10"), ScenarioId::S10);
     EXPECT_EQ(parseScenario("S11"), ScenarioId::S11);
     EXPECT_EQ(parseScenario("10"), ScenarioId::S10);
-    EXPECT_THROW(parseScenario("S12"), std::invalid_argument);
+    EXPECT_EQ(parseScenario("S12"), ScenarioId::S12);
+    EXPECT_EQ(parseScenario("S13"), ScenarioId::S13);
+    EXPECT_EQ(parseScenario("S14"), ScenarioId::S14);
+    EXPECT_THROW(parseScenario("S15"), std::invalid_argument);
 }
 
 TEST(SimConfig, ParametersMatchSpecification) {

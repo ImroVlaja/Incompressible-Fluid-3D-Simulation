@@ -32,6 +32,9 @@ const char* scenarioName(ScenarioId id) {
         case ScenarioId::S9: return "S9";
         case ScenarioId::S10: return "S10";
         case ScenarioId::S11: return "S11";
+        case ScenarioId::S12: return "S12";
+        case ScenarioId::S13: return "S13";
+        case ScenarioId::S14: return "S14";
     }
     return "?";
 }
@@ -52,6 +55,9 @@ ScenarioId parseScenario(const std::string& s) {
     if (t == "S9") return ScenarioId::S9;
     if (t == "S10") return ScenarioId::S10;
     if (t == "S11") return ScenarioId::S11;
+    if (t == "S12") return ScenarioId::S12;
+    if (t == "S13") return ScenarioId::S13;
+    if (t == "S14") return ScenarioId::S14;
     throw std::invalid_argument("Nepoznat scenarij: " + s);
 }
 
@@ -354,6 +360,116 @@ SimConfig makeScenario(ScenarioId id, int n) {
             break;
         }
 
+        // S12: animirani zmaj (models/fatalis_anim, tools/prepare_fatalis.py; model "Fatalis" autora sharksly sa
+        // Sketchfab-a, CC-BY-4.0, porijeklom iz igre Monster Hunter Riders, vidi models/fatalis/license.txt).
+        // Animacija napada dahom, usporena 2x (6.8 s): zmaj se propne, otvori usta i zamahne glavom ~100 stepeni,
+        // pa zatvori usta. Prepreka (tijelo bez krila) se mijenja 12 puta u sekundi, a izvor u svakom koraku prati
+        // usta: polozaj i smjer mlaza iz usta.csv, a dotok dima/toplote i brzina rastu sa otvorenoscu usta (0 dok
+        // su usta zatvorena). Ostalo kao S10 (vatra = theta). Poslije animacije zmaj miruje sa zatvorenim ustima,
+        // pa dim jos ~1.7 s putuje i dize se.
+        case ScenarioId::S12: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.useTemperature = true;
+            cfg.alpha = 0.0f;
+            cfg.beta = 5.0f;
+            cfg.coolingK = 1.1f;        // brze hladjenje nego S10: plamen kod usta, dalje sivi dim
+            cfg.hasMesh = true;
+            cfg.mesh.path = "models/fatalis_anim/kolizija_0000.stl";
+            cfg.mesh.placed = true;     // fajlovi su vec u koordinatama simulacije
+            cfg.animation.enabled = true;
+            cfg.animation.mouthSpeed = 1.2f;
+            cfg.animation.openStart = 0.15f;
+            cfg.animation.openFull = 0.55f;
+            cfg.animation.burstGain = 3.0f;     // prvi dah: 4x vise toplote (plamen), pa se smiri za ~1 s
+            cfg.animation.burstSmoke = 1.5f;    // 2.5x vise "materijala": plamen je gust i svijetao, ne prozirna izmaglica
+            cfg.animation.burstSpeed = 0.6f;    // i 1.6x brzi mlaz (plamen dobaci dalje)
+            cfg.animation.burstTime = 0.6f;
+            cfg.hasSource = true;
+            cfg.source = Sphere{ 0.41, 0.43, 0.15, 0.02 };   // samo okvirno; stvarni polozaj dolazi iz usta.csv
+            cfg.steps = 1700;           // 8.5 s
+            cfg.exportEvery = 5;
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = 1.8f;
+            cfg.jacobiIters = 40;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 14.0f;
+            cfg.conserveScalarMass = true;
+            auto& gs = cfg.gaussian;
+            gs.enabled = true;
+            gs.cx = cfg.source.cx;
+            gs.cy = cfg.source.cy;
+            gs.cz = cfg.source.cz;
+            gs.sigma = 0.018f;          // usta su otvorena ~6.6 cm
+            gs.smokeRate = 30.0f;
+            gs.thetaRate = 26.0f;
+            gs.jetLength = 0.04f;
+            gs.jetSpread = 3.0f;
+            gs.noiseAmplitude = 0.25f;
+            gs.gustAmplitude = 0.5f;    // dah u naletima; smjer vec mijenja glava, pa bez njihanja (wobble)
+            gs.gustFrequency = 1.2f;
+            gs.seed = 12;
+            break;
+        }
+
+        // S13: aerotunel. Stub (cilindar precnika D = 0.1 m kroz cijelu visinu) u struji U = 1 m/s; iza njega se
+        // vrtlozi naizmjenicno odvajaju (Karmanova vrtlozna staza) frekvencijom f ~ St U / D, St ~ 0.2 (Re ~ 10^2..10^5).
+        // Stub je malo pomjeren od sredine po y, da simetrija ne odgodi odvajanje.
+        case ScenarioId::S13: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.hasMesh = true;
+            cfg.mesh.path = "builtin:cylinder";
+            cfg.mesh.size = 0.10;
+            cfg.mesh.stretchZ = 9.98;   // visina 0.998 m: stub od poda do plafona (centri svih celija po z su unutar)
+            cfg.mesh.cx = 0.25;
+            cfg.mesh.cy = 0.505;
+            cfg.mesh.cz = 0.5;
+            cfg.tunnel.enabled = true;
+            cfg.tunnel.speed = 1.0f;
+            cfg.tunnel.dyeSpacing = 0.08f;     // 12 niti boje, svaka siroka jednu celiju (N = 64)
+            cfg.tunnel.dyeWidth = 0.014f;
+            cfg.tunnel.dyeHalfDepth = 0.025f;  // tanak list oko z = 0.5: odozgo se vidi trag kao u 2D
+            cfg.tunnel.probeX = 0.55;
+            cfg.tunnel.probeY = 0.5;
+            cfg.tunnel.probeZ = 0.5;
+            cfg.steps = 1000;           // 5 s, ~10 perioda odvajanja
+            cfg.exportEvery = 4;
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = 1.8f;
+            cfg.jacobiIters = 60;
+            cfg.velocityAdvection = AdvectionScheme::MacCormack;   // manja numericka viskoznost: vrtlozi prezive
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 0.0f;    // bez vjestackog pojacanja: frekvencija treba biti fizicka
+            cfg.conserveScalarMass = false;   // boja ulazi i izlazi kroz zidove
+            break;
+        }
+
+        // S14: crtanje dimom (fluid_app, tipka D). Prazna kutija bez izvora: dim i toplotu dodaje korisnik misem
+        // (UserSource). Topao dim se dize (beta), hladi i polako blijedi (smokeDecay), pa se platno samo cisti.
+        // Prikaz je vatra -> dim kao kod zmaja. Radi "bez kraja" (100000 koraka); fluid_app tada izbacuje najstarije
+        // frameove kad se popuni RAM limit.
+        case ScenarioId::S14: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.useTemperature = true;
+            cfg.alpha = 0.0f;
+            cfg.beta = 3.0f;
+            cfg.coolingK = 0.9f;
+            cfg.smokeDecay = 0.12f;
+            cfg.steps = 100000;
+            cfg.exportEvery = 3;
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = 1.8f;
+            cfg.jacobiIters = 40;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 10.0f;
+            cfg.conserveScalarMass = false;
+            break;
+        }
+
         // S11: cajnik (models/cajnik.stl, Utah teapot) i para koja izlazi iz otvora sipke.
         // Sipka je na +x strani, otvor gleda gore i malo od tijela (osa sipke na vrhu).
         // Para krece brzo ali glatko (rampTime 0.5 s), izlazi ~0.7 m/s u nepravilnim naletima, smjer joj se blago
@@ -484,6 +600,12 @@ bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& v
         {"jetLength", &gs.jetLength, nullptr}, {"jetSpread", &gs.jetSpread, nullptr},
         {"gustAmplitude", &gs.gustAmplitude, nullptr}, {"gustFrequency", &gs.gustFrequency, nullptr},
         {"wobbleAngle", &gs.wobbleAngle, nullptr}, {"wobbleFrequency", &gs.wobbleFrequency, nullptr},
+        {"tunnelSpeed", &cfg.tunnel.speed, nullptr}, {"dyeSpacing", &cfg.tunnel.dyeSpacing, nullptr},
+        {"dyeWidth", &cfg.tunnel.dyeWidth, nullptr},
+        {"mouthSpeed", &cfg.animation.mouthSpeed, nullptr}, {"openStart", &cfg.animation.openStart, nullptr},
+        {"openFull", &cfg.animation.openFull, nullptr}, {"burstGain", &cfg.animation.burstGain, nullptr},
+        {"burstSmoke", &cfg.animation.burstSmoke, nullptr},
+        {"burstSpeed", &cfg.animation.burstSpeed, nullptr}, {"burstTime", &cfg.animation.burstTime, nullptr},
     };
     for (const auto& f : fields) {
         if (key != f.name) continue;

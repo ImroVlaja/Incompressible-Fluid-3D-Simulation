@@ -3,7 +3,7 @@
 #include <string>
 
 // S5 (kap tinte) je samo za vizualizaciju i nije dio specifikacije.
-enum class ScenarioId { S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11 };
+enum class ScenarioId { S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14 };
 
 struct Sphere {
     double cx = 0.0, cy = 0.0, cz = 0.0;  // [m]
@@ -38,6 +38,47 @@ struct MeshObstacle {
     MeshMode    mode = MeshMode::Fraction;
     int         samples = 3;               // podjela svake celije po osi za racun udjela (neparan broj)
     float       minFraction = 0.02f;       // udjeli ispod ove vrijednosti smatraju se zatvorenim
+    // true: tacke fajla su vec u koordinatama simulacije, pa se cx, cy, cz, size, rotZDeg i yUp ne primjenjuju
+    // (animirana prepreka: svaki uzorak ima drugi ogradjujuci kvadar, pa bi ga skaliranje pomjeralo).
+    bool        placed = false;
+    // Razvlacenje po z oko cz poslije skaliranja (npr. ugradjeni cilindar precnika size postaje stub visine
+    // size * stretchZ, S13). 1 = bez promjene.
+    double      stretchZ = 1.0;
+};
+
+// Aerotunel (S13; izvan specifikacije): zrak ulazi kroz zid x = 0 i izlazi kroz zid x = 1 brzinom U(t)
+// (smoothstep od 0 do speed za rampTime), ostali zidovi su klizni. Ulaz i izlaz su jednaki, pa je problem pritiska
+// (Neumann na svim zidovima) i dalje saglasan. Na ulazu se dodaju pruge boje (c = 1) na razmaku dyeSpacing po y,
+// debljine dyeWidth, u sloju |z - 0.5| < dyeHalfDepth, kao dimne niti u pravom aerotunelu.
+struct WindTunnel {
+    bool  enabled = false;
+    float speed = 1.0f;          // [m/s]
+    float rampTime = 0.3f;       // [s]
+    float dyeSpacing = 0.0625f;  // [m]
+    float dyeWidth = 0.016f;     // [m]
+    float dyeHalfDepth = 0.12f;  // [m]
+    // Sonda za frekvenciju odvajanja vrtloga (v u tacki iza prepreke), fluid_serial --probe.
+    double probeX = 0.6, probeY = 0.5, probeZ = 0.5;
+};
+
+// Animirana prepreka i izvor koji prati usta (S12; izvan specifikacije). Podatke pravi
+// tools/prepare_fatalis.py: folder sa kolizija_NNNN.stl (zatvorena mreza za svaki uzorak, vec u koordinatama
+// simulacije), usta.csv (polozaj izvora, smjer usta i otvorenost po uzorku) i meta.txt (uzorak_dt).
+// Folder je onaj u kojem je cfg.mesh.path (prvi uzorak), pa se putanja razrjesava kao i za obicnu mrezu.
+struct AnimatedModel {
+    bool  enabled = false;
+    float mouthSpeed = 1.2f;   // [m/s] ciljna brzina mlaza duz ose usta pri potpuno otvorenim ustima
+    // Dotok dima/toplote i brzina mlaza rastu glatko (smoothstep) od 0 pri otvorenosti openStart do punih pri openFull.
+    float openStart = 0.15f;
+    float openFull = 0.55f;
+    // Nalet vatre kad se usta prvi put otvore (otvorenost predje (openStart + openFull) / 2): dotok toplote se mnozi
+    // sa 1 + burstGain * b, dima sa 1 + burstSmoke * b, brzina mlaza sa 1 + burstSpeed * b, gdje
+    // b = exp(-(t - t0) / burstTime) pada od 1 ka 0. Vise toplote po kolicini dima = vatra u prikazu (FireParams),
+    // a vise dima = gusci (vidljiviji) plamen, pa dah krene kao jak plamen i prede u dim.
+    float burstGain = 0.0f;
+    float burstSmoke = 0.0f;
+    float burstSpeed = 0.0f;
+    float burstTime = 0.7f;   // [s]
 };
 
 struct SimConfig {
@@ -75,6 +116,8 @@ struct SimConfig {
     Sphere obstacle;
     bool         hasMesh = false;   // ako je true, mreza zamjenjuje kuglu (hasObstacle se ne koristi)
     MeshObstacle mesh;
+    AnimatedModel animation;        // uz hasMesh: prepreka i izvor se mijenjaju kroz vrijeme (S12)
+    WindTunnel    tunnel;           // ulaz/izlaz kroz zidove x (S13)
 
     // Izvan specifikacije (sve iskljuceno u S0-S4, ukljucuje se sa --viz).
     AdvectionScheme velocityAdvection = AdvectionScheme::SemiLagrange;
@@ -141,10 +184,11 @@ void applyVizSettings(SimConfig& cfg);
 // velocityAdvection/scalarAdvection (sl|maccormack), gaussian (0/1), sigma, smokeRate,
 // thetaRate, inflowSpeed, inflowU, inflowV, noise, pulseAmplitude, pulseFrequency, activeUntil, cx, cy, cz,
 // rampTime, pulseInflow (0/1), jetLength, jetSpread, gustAmplitude, gustFrequency, wobbleAngle, wobbleFrequency,
-// smokeDecay, conserveMass (0/1).
+// smokeDecay, conserveMass (0/1), mouthSpeed, openStart, openFull, burstGain, burstSmoke, burstSpeed, burstTime (S12),
+// tunnelSpeed, dyeSpacing, dyeWidth (S13).
 bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& value, std::string& error);
 
-// Prihvata "S0".."S11", "s1" ili "1"; baca std::invalid_argument.
+// Prihvata "S0".."S14", "s1" ili "1"; baca std::invalid_argument.
 ScenarioId parseScenario(const std::string& s);
 
 const char* scenarioName(ScenarioId id);

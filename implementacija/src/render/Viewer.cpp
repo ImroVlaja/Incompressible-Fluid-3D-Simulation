@@ -14,12 +14,15 @@
 #include <vtkGPUVolumeRayCastMapper.h>
 #include <vtkImageData.h>
 #include <vtkInteractorStyleTrackballCamera.h>
+#include <vtkJPEGWriter.h>
 #include <vtkLight.h>
 #include <vtkNew.h>
 #include <vtkObjectFactory.h>
 #include <vtkOutlineSource.h>
+#include <vtkPNGReader.h>
 #include <vtkPNGWriter.h>
 #include <vtkPiecewiseFunction.h>
+#include <vtkPlaneSource.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
@@ -33,10 +36,13 @@
 #include <vtkSliderRepresentation2D.h>
 #include <vtkSliderWidget.h>
 #include <vtkSmartPointer.h>
+#include <vtkSphereSource.h>
 #include <vtkTextActor.h>
 #include <vtkTextProperty.h>
+#include <vtkTexture.h>
 #include <vtkTransform.h>
 #include <vtkTransformFilter.h>
+#include <vtkUnsignedCharArray.h>
 #include <vtkVolume.h>
 #include <vtkVolumeProperty.h>
 #include <vtkWindowToImageFilter.h>
@@ -44,8 +50,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <stdexcept>
+
+#include "render/AnimatedMesh.h"
 
 namespace {
 
@@ -55,12 +65,44 @@ public:
     static AppStyle* New();
     vtkTypeMacro(AppStyle, vtkInteractorStyleTrackballCamera);
     std::function<void(const std::string&)> onKey;
+    // Nacin crtanja: lijevo dugme crta (onPaintPx sa pikselom prozora) umjesto okretanja kamere.
+    std::function<void(int, int, int)> onPaintPx;
+    bool paint = false, painting = false;
     void OnKeyPress() override
     {
         const char* sym = this->Interactor ? this->Interactor->GetKeySym() : nullptr;
         if (onKey && sym) onKey(sym);
     }
     void OnChar() override {}
+    void OnLeftButtonDown() override
+    {
+        if (paint && onPaintPx && this->Interactor) {
+            painting = true;
+            const int* p = this->Interactor->GetEventPosition();
+            onPaintPx(0, p[0], p[1]);
+            return;
+        }
+        vtkInteractorStyleTrackballCamera::OnLeftButtonDown();
+    }
+    void OnMouseMove() override
+    {
+        if (painting && onPaintPx && this->Interactor) {
+            const int* p = this->Interactor->GetEventPosition();
+            onPaintPx(1, p[0], p[1]);
+            return;
+        }
+        vtkInteractorStyleTrackballCamera::OnMouseMove();
+    }
+    void OnLeftButtonUp() override
+    {
+        if (painting) {
+            painting = false;
+            const int* p = this->Interactor->GetEventPosition();
+            if (onPaintPx) onPaintPx(2, p[0], p[1]);
+            return;
+        }
+        vtkInteractorStyleTrackballCamera::OnLeftButtonUp();
+    }
 };
 vtkStandardNewMacro(AppStyle);
 
@@ -68,6 +110,42 @@ double maxExtent(const double b[6])
 {
     return std::max({b[1] - b[0], b[3] - b[2], b[5] - b[4]});
 }
+
+// Boje HUD-a (tamna tema, narandzasti akcent kao vatra).
+constexpr double kText[3] = {0.93, 0.94, 0.97};
+constexpr double kDim[3] = {0.62, 0.66, 0.76};
+constexpr double kAccent[3] = {1.00, 0.62, 0.22};
+constexpr double kPanel[3] = {0.06, 0.07, 0.10};
+
+void styleText(vtkTextProperty* p, int size, const double* color, bool bold = false)
+{
+    p->SetFontFamilyToArial();
+    p->SetFontSize(size);
+    p->SetColor(color[0], color[1], color[2]);
+    p->SetBold(bold ? 1 : 0);
+    p->SetShadow(0);
+}
+
+const char* kHelpText =
+    "  KONTROLE\n"
+    "\n"
+    "  Space        play / pauza\n"
+    "  <- ->        frame nazad / naprijed\n"
+    "  Home  End    pocetak / uzivo (zadnji)\n"
+    "  +  -         brzina pustanja\n"
+    "  L            ponavljanje (petlja)\n"
+    "\n"
+    "  1 2 3 4      kamera: glavna / lijevo / desno / odozgo\n"
+    "  R            vrati kameru     O  okretanje oko scene\n"
+    "  Mis          rotacija, tocak zum, Shift pomjeranje\n"
+    "  D            crtanje dimom: lijevi klik + vuci (dok racuna)\n"
+    "\n"
+    "  F  vatra     M  model     P  pod     B  okvir\n"
+    "  [  ]         gustina dima\n"
+    "  C            sakrij HUD (cista slika)\n"
+    "\n"
+    "  S  slika (PNG)    V  video (AVI)    G  GIF\n"
+    "  H  ova pomoc      Q / Esc  izlaz\n";
 
 }  // namespace
 
@@ -92,21 +170,44 @@ struct Viewer::Impl {
 
     struct Layer {
         std::string                          array;
+        std::vector<OpacityPoint>            baseOpacity;
+        vtkSmartPointer<vtkPiecewiseFunction> opacity;
         vtkSmartPointer<vtkImageData>        image;
         vtkSmartPointer<vtkGPUVolumeRayCastMapper> mapper;
         vtkSmartPointer<vtkVolume>           volume;
     };
     std::vector<Layer> layers;
     bool               volumesAdded = false;
+    double             densityMul = 1.0;
+    bool               fireOn = true;
 
-    vtkNew<vtkTextActor> status, help;
+    std::vector<vtkSmartPointer<vtkActor>> modelActors, floorActors;
+    vtkSmartPointer<vtkActor>              boxActor;
+    vtkSmartPointer<vtkActor>              brushActor;
+    vtkSmartPointer<vtkSphereSource>       brushSphere;
+    AppStyle*                              appStyle = nullptr;   // drzi ga interaktor (run)
+    bool                                   paint = false;
+
+    vtkNew<vtkTextActor> title, status, badge, toast, hint, helpPanel;
+    bool                 hudOn = true, helpOn = false, recording = false;
     Callbacks            cb;
 
+    // Animirani model: jedne tacke (mijenjaju se po vremenu), po jedan akter za svaki materijal (teksturu).
+    AnimatedMesh               anim;
+    vtkSmartPointer<vtkPoints> animPts;
+    std::vector<float>         animBuf;
+    double                     animTime = -1.0;
+
     void buildModel(const TriMesh& mesh);
+    bool buildAnimatedModel(const std::string& dir);
     void buildVolumes();
     void buildLights();
+    void buildFloor();
+    void buildBox();
     void buildText();
     void buildSlider();
+    void applyOpacity();
+    void updateHudVisibility();
     static void onTimer(vtkObject*, unsigned long, void* self, void*);
     static void onSliderMoved(vtkObject*, unsigned long event, void* self, void*);
 };
@@ -119,32 +220,32 @@ Viewer::Viewer(const SceneStyle& style, int n, const TriMesh& mesh, const Viewer
     d_->opt = opt;
     d_->n = n;
     d_->h = 1.0 / n;
+    d_->hudOn = opt.hud;
 
-    d_->ren->SetBackground(style.background);
+    // Blagi gradijent: tamnoplavo gore, skoro crno dolje (kao studijska pozadina).
+    const double* bg = style.background;
+    d_->ren->GradientBackgroundOn();
+    d_->ren->SetBackground(bg[0] * 0.45, bg[1] * 0.45, bg[2] * 0.45);
+    d_->ren->SetBackground2(std::min(1.0, bg[0] * 1.9 + 0.03), std::min(1.0, bg[1] * 1.9 + 0.04),
+                            std::min(1.0, bg[2] * 1.9 + 0.07));
     d_->ren->UseDepthPeelingOn();
+    d_->ren->UseFXAAOn();
     d_->win->AddRenderer(d_->ren);
     d_->win->SetSize(opt.width, opt.height);
     d_->win->SetMultiSamples(8);
     d_->win->SetAlphaBitPlanes(1);
-    d_->win->SetWindowName("fluid_app");
+    d_->win->SetWindowName(("fluid_app - " + style.title).c_str());
     if (opt.offscreen) d_->win->SetOffScreenRendering(1);
 
-    d_->buildModel(mesh);
-    if (opt.box) {
-        vtkNew<vtkOutlineSource> src;
-        src->SetBounds(0, 1, 0, 1, 0, 1);
-        vtkNew<vtkPolyDataMapper> m;
-        m->SetInputConnection(src->GetOutputPort());
-        vtkNew<vtkActor> a;
-        a->SetMapper(m);
-        a->GetProperty()->SetColor(0.55, 0.60, 0.75);
-        a->GetProperty()->SetOpacity(0.6);
-        a->GetProperty()->LightingOff();
-        d_->ren->AddActor(a);
-    }
+    const std::string animDir =
+        style.animatedDir.empty() ? std::string() : (std::filesystem::path(opt.modelsDir) / style.animatedDir).string();
+    if (animDir.empty() || !d_->buildAnimatedModel(animDir)) d_->buildModel(mesh);
+    d_->buildFloor();
+    d_->buildBox();
     d_->buildVolumes();
     d_->buildLights();
     d_->buildText();
+    setTitle(style.title);
     resetCamera();
 }
 
@@ -213,6 +314,121 @@ void Viewer::Impl::buildModel(const TriMesh& mesh)
     prop->SetSpecularPower(30);
     prop->SetInterpolationToGouraud();
     ren->AddActor(actor);
+    modelActors.push_back(actor.Get());
+}
+
+// Model iz igre ima toon teksture (boja vec "nacrtana" u teksturi), pa je osvjetljenje blago (vise ambijenta),
+// a krila su jednostruka povrs: bez odsijecanja zadnjih strana, sa dvostranim osvjetljenjem (podrazumijevano u VTK).
+bool Viewer::Impl::buildAnimatedModel(const std::string& dir)
+{
+    if (!std::filesystem::exists(std::filesystem::path(dir) / "prikaz.bin")) {
+        std::fprintf(stderr, "Nema animiranog modela u %s (tools/prepare_fatalis.py); crta se prepreka\n", dir.c_str());
+        return false;
+    }
+    try {
+        anim = loadAnimatedMesh(dir);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "Animirani model: %s; crta se prepreka\n", e.what());
+        return false;
+    }
+    const vtkIdType np = static_cast<vtkIdType>(anim.pointCount);
+    animPts = vtkSmartPointer<vtkPoints>::New();
+    animPts->SetDataTypeToFloat();
+    animPts->SetNumberOfPoints(np);
+    std::memcpy(animPts->GetVoidPointer(0), anim.frames.front().data(), anim.frames.front().size() * sizeof(float));
+    animTime = 0.0;
+
+    vtkNew<vtkFloatArray> tcoords;
+    tcoords->SetName("uv");
+    tcoords->SetNumberOfComponents(2);
+    tcoords->SetNumberOfTuples(np);
+    std::memcpy(tcoords->GetPointer(0), anim.uv.data(), anim.uv.size() * sizeof(float));
+
+    for (std::size_t mat = 0; mat < anim.textures.size(); ++mat) {
+        vtkNew<vtkCellArray> tris;
+        for (std::size_t t = 0; t < anim.triMaterial.size(); ++t) {
+            if (anim.triMaterial[t] != mat) continue;
+            const vtkIdType ids[3] = {anim.tris[3 * t], anim.tris[3 * t + 1], anim.tris[3 * t + 2]};
+            tris->InsertNextCell(3, ids);
+        }
+        if (tris->GetNumberOfCells() == 0) continue;
+        vtkNew<vtkPolyData> poly;
+        poly->SetPoints(animPts);
+        poly->SetPolys(tris);
+        poly->GetPointData()->SetTCoords(tcoords);
+        vtkNew<vtkPolyDataNormals> normals;   // racunaju se ponovo kad se tacke pomjere
+        normals->SetInputData(poly);
+        normals->SplittingOff();
+        normals->ConsistencyOff();
+        normals->AutoOrientNormalsOff();
+        vtkNew<vtkPolyDataMapper> mapper;
+        mapper->SetInputConnection(normals->GetOutputPort());
+        mapper->ScalarVisibilityOff();
+        vtkNew<vtkActor> actor;
+        actor->SetMapper(mapper);
+        vtkProperty* prop = actor->GetProperty();
+        const std::string& tex = anim.textures[mat];
+        if (!opt.gray && !tex.empty()) {
+            vtkNew<vtkPNGReader> png;
+            png->SetFileName(tex.c_str());
+            vtkNew<vtkTexture> texture;
+            texture->SetInputConnection(png->GetOutputPort());
+            texture->InterpolateOn();
+            texture->MipmapOn();
+            actor->SetTexture(texture);
+            prop->SetColor(1.0, 1.0, 1.0);
+        } else {
+            prop->SetColor(0.78, 0.78, 0.82);
+        }
+        prop->SetAmbient(0.55);
+        prop->SetDiffuse(0.95);
+        prop->SetSpecular(0.20);
+        prop->SetSpecularPower(20);
+        prop->SetInterpolationToGouraud();
+        prop->BackfaceCullingOff();
+        ren->AddActor(actor);
+        modelActors.push_back(actor.Get());
+    }
+    return true;
+}
+
+// Pod: rijetka mreza (10 cm) na z = 0 preko kvadrata kutije, da scena ima "tlo" i osjecaj velicine. Bez pune
+// ploce: ona bi presjekla gradijent pozadine ostrom linijom horizonta.
+void Viewer::Impl::buildFloor()
+{
+    vtkNew<vtkPlaneSource> grid;
+    grid->SetOrigin(0.0, 0.0, -0.001);
+    grid->SetPoint1(1.0, 0.0, -0.001);
+    grid->SetPoint2(0.0, 1.0, -0.001);
+    grid->SetResolution(10, 10);
+    vtkNew<vtkPolyDataMapper> gm;
+    gm->SetInputConnection(grid->GetOutputPort());
+    vtkNew<vtkActor> ga;
+    ga->SetMapper(gm);
+    ga->GetProperty()->SetRepresentationToWireframe();
+    ga->GetProperty()->SetColor(0.34, 0.40, 0.56);
+    ga->GetProperty()->SetOpacity(0.40);
+    ga->GetProperty()->LightingOff();
+    ga->GetProperty()->SetLineWidth(1.0);
+    ga->PickableOff();
+    ga->SetVisibility(opt.floor ? 1 : 0);
+    ren->AddActor(ga);
+    floorActors.push_back(ga.Get());
+}
+
+void Viewer::Impl::buildBox()
+{
+    vtkNew<vtkOutlineSource> src;
+    src->SetBounds(0, 1, 0, 1, 0, 1);
+    vtkNew<vtkPolyDataMapper> m;
+    m->SetInputConnection(src->GetOutputPort());
+    boxActor = vtkSmartPointer<vtkActor>::New();
+    boxActor->SetMapper(m);
+    boxActor->GetProperty()->SetColor(0.55, 0.62, 0.80);
+    boxActor->GetProperty()->SetOpacity(0.45);
+    boxActor->GetProperty()->LightingOff();
+    boxActor->SetVisibility(opt.box ? 1 : 0);
+    ren->AddActor(boxActor);
 }
 
 void Viewer::Impl::buildVolumes()
@@ -238,11 +454,8 @@ void Viewer::Impl::buildVolumes()
     for (const auto& ls : style.layers) {
         vtkNew<vtkColorTransferFunction> color;
         for (const auto& p : ls.colors) color->AddRGBPoint(p.x, p.r, p.g, p.b);
-        vtkNew<vtkPiecewiseFunction> opacity;
-        for (const auto& p : ls.opacity) opacity->AddPoint(p.x, p.a);
         vtkNew<vtkVolumeProperty> vp;
         vp->SetColor(color);
-        vp->SetScalarOpacity(opacity);
         vp->SetInterpolationTypeToLinear();
         vp->SetShade(ls.shade ? 1 : 0);
         vp->SetAmbient(0.45);
@@ -251,6 +464,9 @@ void Viewer::Impl::buildVolumes()
         vp->SetScalarOpacityUnitDistance(2.0 * h);
         Layer L;
         L.array = ls.array;
+        L.baseOpacity = ls.opacity;
+        L.opacity = vtkSmartPointer<vtkPiecewiseFunction>::New();
+        vp->SetScalarOpacity(L.opacity);
         L.image = vtkSmartPointer<vtkImageData>::New();
         L.mapper = vtkSmartPointer<vtkGPUVolumeRayCastMapper>::New();
         L.mapper->SetBlendModeToComposite();
@@ -261,6 +477,16 @@ void Viewer::Impl::buildVolumes()
         L.volume->SetMapper(L.mapper);
         L.volume->SetProperty(vp);
         layers.push_back(L);
+    }
+    applyOpacity();
+}
+
+void Viewer::Impl::applyOpacity()
+{
+    for (auto& L : layers) {
+        L.opacity->RemoveAllPoints();
+        for (const auto& p : L.baseOpacity) L.opacity->AddPoint(p.x, std::min(1.0, p.a * densityMul));
+        if (L.volume) L.volume->SetVisibility(L.array == "vatra" && !fireOn ? 0 : 1);
     }
 }
 
@@ -281,19 +507,73 @@ void Viewer::Impl::buildLights()
 
 void Viewer::Impl::buildText()
 {
-    status->GetTextProperty()->SetFontSize(16);
-    status->GetTextProperty()->SetColor(0.88, 0.90, 0.95);
-    status->GetPositionCoordinate()->SetCoordinateSystemToNormalizedDisplay();
-    status->GetPositionCoordinate()->SetValue(0.015, 0.955);
+    auto place = [](vtkTextActor* a, double x, double y) {
+        a->GetPositionCoordinate()->SetCoordinateSystemToNormalizedDisplay();
+        a->GetPositionCoordinate()->SetValue(x, y);
+    };
+    // naslov + status gore lijevo
+    styleText(title->GetTextProperty(), 24, kText, true);
+    title->GetTextProperty()->SetVerticalJustificationToTop();
+    place(title, 0.022, 0.972);
+    styleText(status->GetTextProperty(), 14, kDim);
     status->GetTextProperty()->SetVerticalJustificationToTop();
-    ren->AddViewProp(status);
-    if (opt.offscreen) return;
-    help->SetInput("Space play/pauza   <- -> frame   Home/End pocetak/uzivo   + - brzina   R kamera   S slika   Q izlaz");
-    help->GetTextProperty()->SetFontSize(13);
-    help->GetTextProperty()->SetColor(0.60, 0.64, 0.74);
-    help->GetPositionCoordinate()->SetCoordinateSystemToNormalizedDisplay();
-    help->GetPositionCoordinate()->SetValue(0.015, 0.095);
-    ren->AddViewProp(help);
+    status->GetTextProperty()->SetLineSpacing(1.25);
+    place(status, 0.022, 0.925);
+    // znacka gore desno (PLAY / PAUZA / UZIVO / REC)
+    styleText(badge->GetTextProperty(), 15, kText, true);
+    badge->GetTextProperty()->SetJustificationToRight();
+    badge->GetTextProperty()->SetVerticalJustificationToTop();
+    badge->GetTextProperty()->SetBackgroundColor(kPanel[0], kPanel[1], kPanel[2]);
+    badge->GetTextProperty()->SetBackgroundOpacity(0.75);
+    badge->GetTextProperty()->SetFrame(1);
+    badge->GetTextProperty()->SetFrameWidth(1);
+    badge->GetTextProperty()->SetFrameColor(kAccent[0], kAccent[1], kAccent[2]);
+    place(badge, 0.978, 0.972);
+    // kratke poruke dolje na sredini
+    styleText(toast->GetTextProperty(), 15, kText);
+    toast->GetTextProperty()->SetJustificationToCentered();
+    toast->GetTextProperty()->SetBackgroundColor(kPanel[0], kPanel[1], kPanel[2]);
+    toast->GetTextProperty()->SetBackgroundOpacity(0.80);
+    toast->GetTextProperty()->SetFrame(1);
+    toast->GetTextProperty()->SetFrameColor(0.30, 0.34, 0.45);
+    place(toast, 0.5, 0.115);
+    toast->SetVisibility(0);
+    // pomoc (H)
+    styleText(helpPanel->GetTextProperty(), 15, kText);
+    helpPanel->GetTextProperty()->SetFontFamilyToCourier();
+    helpPanel->GetTextProperty()->SetJustificationToCentered();
+    helpPanel->GetTextProperty()->SetVerticalJustificationToCentered();
+    helpPanel->GetTextProperty()->SetBackgroundColor(kPanel[0], kPanel[1], kPanel[2]);
+    helpPanel->GetTextProperty()->SetBackgroundOpacity(0.88);
+    helpPanel->GetTextProperty()->SetFrame(1);
+    helpPanel->GetTextProperty()->SetFrameColor(kAccent[0], kAccent[1], kAccent[2]);
+    helpPanel->GetTextProperty()->SetLineSpacing(1.15);
+    helpPanel->SetInput(kHelpText);
+    place(helpPanel, 0.5, 0.52);
+    helpPanel->SetVisibility(0);
+    // jedan red dolje desno: kako do pomoci
+    styleText(hint->GetTextProperty(), 12, kDim);
+    hint->GetTextProperty()->SetJustificationToRight();
+    hint->SetInput("H  pomoc   |   Space  play   |   V  video   G  GIF   S  slika");
+    place(hint, 0.978, 0.085);
+
+    for (vtkTextActor* a : {title.Get(), status.Get(), badge.Get(), toast.Get(), helpPanel.Get(), hint.Get()})
+        ren->AddViewProp(a);
+    if (opt.offscreen) { hint->SetVisibility(0); badge->SetVisibility(0); }
+    updateHudVisibility();
+}
+
+void Viewer::Impl::updateHudVisibility()
+{
+    const bool on = hudOn;
+    title->SetVisibility(on);
+    status->SetVisibility(on);
+    const bool ui = on && !recording && !opt.offscreen;
+    badge->SetVisibility(ui && badge->GetInput() && *badge->GetInput());
+    hint->SetVisibility(ui);
+    helpPanel->SetVisibility(ui && helpOn);
+    if (!ui) toast->SetVisibility(0);
+    if (slider) slider->SetEnabled(ui ? 1 : 0);
 }
 
 void Viewer::Impl::buildSlider()
@@ -303,19 +583,19 @@ void Viewer::Impl::buildSlider()
     sliderRep->SetMaximumValue(1.0);
     sliderRep->SetValue(0.0);
     sliderRep->GetPoint1Coordinate()->SetCoordinateSystemToNormalizedDisplay();
-    sliderRep->GetPoint1Coordinate()->SetValue(0.03, 0.05);
+    sliderRep->GetPoint1Coordinate()->SetValue(0.022, 0.045);
     sliderRep->GetPoint2Coordinate()->SetCoordinateSystemToNormalizedDisplay();
-    sliderRep->GetPoint2Coordinate()->SetValue(0.97, 0.05);
-    sliderRep->SetSliderLength(0.012);
-    sliderRep->SetSliderWidth(0.03);
-    sliderRep->SetTubeWidth(0.006);
-    sliderRep->SetEndCapLength(0.004);
-    sliderRep->SetEndCapWidth(0.03);
+    sliderRep->GetPoint2Coordinate()->SetValue(0.978, 0.045);
+    sliderRep->SetSliderLength(0.010);
+    sliderRep->SetSliderWidth(0.022);
+    sliderRep->SetTubeWidth(0.004);
+    sliderRep->SetEndCapLength(0.0);
+    sliderRep->SetEndCapWidth(0.0);
     sliderRep->ShowSliderLabelOff();
-    sliderRep->GetTubeProperty()->SetColor(0.30, 0.33, 0.42);
-    sliderRep->GetSliderProperty()->SetColor(0.95, 0.60, 0.20);
-    sliderRep->GetSelectedProperty()->SetColor(1.0, 0.80, 0.40);
-    sliderRep->GetCapProperty()->SetColor(0.45, 0.48, 0.58);
+    sliderRep->GetTubeProperty()->SetColor(0.26, 0.29, 0.38);
+    sliderRep->GetSliderProperty()->SetColor(kAccent[0], kAccent[1], kAccent[2]);
+    sliderRep->GetSelectedProperty()->SetColor(1.0, 0.82, 0.45);
+    sliderRep->GetCapProperty()->SetColor(0.26, 0.29, 0.38);
 
     slider = vtkSmartPointer<vtkSliderWidget>::New();
     slider->SetInteractor(iren);
@@ -399,7 +679,66 @@ void Viewer::showFrame(const std::vector<float>& c, const std::vector<float>& th
     d.volumesAdded = true;
 }
 
+void Viewer::setModelTime(double t)
+{
+    Impl& d = *d_;
+    if (d.anim.empty() || t == d.animTime) return;
+    d.anim.positionsAt(t, d.animBuf);
+    std::memcpy(d.animPts->GetVoidPointer(0), d.animBuf.data(), d.animBuf.size() * sizeof(float));
+    d.animPts->Modified();
+    d.animTime = t;
+}
+
+bool Viewer::hasAnimatedModel() const { return !d_->anim.empty(); }
+
+// --- HUD ---
+void Viewer::setTitle(const std::string& text) { d_->title->SetInput(text.c_str()); }
 void Viewer::setStatus(const std::string& text) { d_->status->SetInput(text.c_str()); }
+
+void Viewer::setBadge(PlayBadge b, const std::string& text)
+{
+    Impl& d = *d_;
+    const double* col = kText;
+    static constexpr double kLive[3] = {0.45, 0.85, 0.55}, kRec[3] = {1.0, 0.35, 0.35};
+    switch (b) {
+        case PlayBadge::Live: col = kLive; break;
+        case PlayBadge::Play: col = kAccent; break;
+        case PlayBadge::Pause: col = kDim; break;
+        case PlayBadge::Rec: col = kRec; break;
+        case PlayBadge::None: break;
+    }
+    d.badge->GetTextProperty()->SetColor(col[0], col[1], col[2]);
+    d.badge->GetTextProperty()->SetFrameColor(col[0], col[1], col[2]);
+    d.badge->SetInput(b == PlayBadge::None ? "" : ("  " + text + "  ").c_str());
+    d.updateHudVisibility();
+}
+
+void Viewer::setToast(const std::string& text)
+{
+    Impl& d = *d_;
+    d.toast->SetInput(("  " + text + "  ").c_str());
+    d.toast->SetVisibility(!text.empty() && d.hudOn && !d.recording && !d.opt.offscreen ? 1 : 0);
+}
+
+void Viewer::toggleHelp()
+{
+    d_->helpOn = !d_->helpOn;
+    d_->updateHudVisibility();
+}
+
+void Viewer::setHudVisible(bool on)
+{
+    d_->hudOn = on;
+    d_->updateHudVisibility();
+}
+
+bool Viewer::hudVisible() const { return d_->hudOn; }
+
+void Viewer::setRecording(bool on)
+{
+    d_->recording = on;
+    d_->updateHudVisibility();
+}
 
 void Viewer::setSlider(int count, int current)
 {
@@ -408,6 +747,130 @@ void Viewer::setSlider(int count, int current)
     if (!d.sliderRep || d.sliderDragging) return;
     d.sliderRep->SetMaximumValue(std::max(1, count - 1));
     d.sliderRep->SetValue(std::max(0, current));
+}
+
+// --- scena ---
+void Viewer::setPaintMode(bool on)
+{
+    d_->paint = on;
+    if (d_->appStyle) {
+        d_->appStyle->paint = on;
+        if (!on) d_->appStyle->painting = false;
+    }
+    if (!on && d_->brushActor) d_->brushActor->SetVisibility(0);
+}
+
+bool Viewer::paintMode() const
+{
+    return d_->paint;
+}
+
+bool Viewer::displayToWorld(int x, int y, double out[3]) const
+{
+    vtkRenderer* ren = d_->ren;
+    double f[3];
+    ren->GetActiveCamera()->GetFocalPoint(f);
+    ren->SetWorldPoint(f[0], f[1], f[2], 1.0);
+    ren->WorldToDisplay();
+    const double depth = ren->GetDisplayPoint()[2];   // dubina ravni kroz fokus
+    ren->SetDisplayPoint(x, y, depth);
+    ren->DisplayToWorld();
+    const double* w = ren->GetWorldPoint();
+    if (w[3] == 0.0) return false;
+    for (int i = 0; i < 3; ++i) out[i] = w[i] / w[3];
+    return true;
+}
+
+void Viewer::setBrushMarker(bool visible, const double pos[3], double radius)
+{
+    Impl& d = *d_;
+    if (!d.brushActor) {
+        d.brushSphere = vtkSmartPointer<vtkSphereSource>::New();
+        d.brushSphere->SetThetaResolution(24);
+        d.brushSphere->SetPhiResolution(16);
+        vtkNew<vtkPolyDataMapper> m;
+        m->SetInputConnection(d.brushSphere->GetOutputPort());
+        d.brushActor = vtkSmartPointer<vtkActor>::New();
+        d.brushActor->SetMapper(m);
+        d.brushActor->GetProperty()->SetColor(kAccent[0], kAccent[1], kAccent[2]);
+        d.brushActor->GetProperty()->SetOpacity(0.25);
+        d.brushActor->GetProperty()->LightingOff();
+        d.ren->AddActor(d.brushActor);
+    }
+    d.brushActor->SetVisibility(visible ? 1 : 0);
+    if (visible) {
+        d.brushSphere->SetCenter(pos[0], pos[1], pos[2]);
+        d.brushSphere->SetRadius(radius);
+    }
+}
+
+bool Viewer::toggleBox()
+{
+    const bool on = !d_->boxActor->GetVisibility();
+    d_->boxActor->SetVisibility(on);
+    return on;
+}
+
+bool Viewer::toggleFloor()
+{
+    if (d_->floorActors.empty()) return false;
+    const bool on = !d_->floorActors.front()->GetVisibility();
+    for (auto& a : d_->floorActors) a->SetVisibility(on);
+    return on;
+}
+
+bool Viewer::toggleModel()
+{
+    if (d_->modelActors.empty()) return false;
+    const bool on = !d_->modelActors.front()->GetVisibility();
+    for (auto& a : d_->modelActors) a->SetVisibility(on);
+    return on;
+}
+
+bool Viewer::toggleFire()
+{
+    if (!d_->style.fire) return false;
+    d_->fireOn = !d_->fireOn;
+    d_->applyOpacity();
+    return d_->fireOn;
+}
+
+void Viewer::setDensity(double v)
+{
+    d_->densityMul = std::clamp(v, 0.1, 8.0);
+    d_->applyOpacity();
+}
+
+double Viewer::density() const { return d_->densityMul; }
+
+void Viewer::cameraPreset(int i)
+{
+    resetCamera();
+    vtkCamera* cam = d_->ren->GetActiveCamera();
+    switch (i) {
+        case 2: cam->Azimuth(-65.0); break;
+        case 3: cam->Azimuth(65.0); break;
+        case 4:
+            cam->Elevation(52.0);
+            cam->OrthogonalizeViewUp();
+            break;
+        default: break;
+    }
+    d_->ren->ResetCameraClippingRange();
+}
+
+void Viewer::orbit(double degrees)
+{
+    vtkCamera* cam = d_->ren->GetActiveCamera();
+    // oko vertikalne ose kroz fokus (Azimuth vrti oko "view up", koji je poslije rotacije misem kos)
+    double p[3], f[3];
+    cam->GetPosition(p);
+    cam->GetFocalPoint(f);
+    const double a = degrees * 3.141592653589793 / 180.0, ca = std::cos(a), sa = std::sin(a);
+    const double dx = p[0] - f[0], dy = p[1] - f[1];
+    cam->SetPosition(f[0] + ca * dx - sa * dy, f[1] + sa * dx + ca * dy, p[2]);
+    cam->SetViewUp(0.0, 0.0, 1.0);
+    d_->ren->ResetCameraClippingRange();
 }
 
 void Viewer::render()
@@ -430,6 +893,48 @@ bool Viewer::savePng(const std::string& path)
     return writer->GetErrorCode() == 0;
 }
 
+bool Viewer::grabRgb(std::vector<std::uint8_t>& rgb, int& width, int& height)
+{
+    render();
+    vtkNew<vtkWindowToImageFilter> grab;
+    grab->SetInput(d_->win);
+    grab->SetInputBufferTypeToRGB();
+    grab->ReadFrontBufferOff();
+    grab->Update();
+    vtkImageData* img = grab->GetOutput();
+    int dims[3];
+    img->GetDimensions(dims);
+    auto* arr = vtkUnsignedCharArray::SafeDownCast(img->GetPointData()->GetScalars());
+    if (!arr || arr->GetNumberOfComponents() != 3) return false;
+    width = dims[0];
+    height = dims[1];
+    rgb.resize(static_cast<std::size_t>(width) * height * 3);
+    const std::uint8_t* src = arr->GetPointer(0);
+    const std::size_t   row = static_cast<std::size_t>(width) * 3;
+    for (int y = 0; y < height; ++y)   // VTK: prvi red je dolje
+        std::memcpy(&rgb[static_cast<std::size_t>(y) * row], src + static_cast<std::size_t>(height - 1 - y) * row, row);
+    return true;
+}
+
+bool Viewer::grabJpeg(std::vector<std::uint8_t>& jpeg, int quality)
+{
+    render();
+    vtkNew<vtkWindowToImageFilter> grab;
+    grab->SetInput(d_->win);
+    grab->SetInputBufferTypeToRGB();
+    grab->ReadFrontBufferOff();
+    vtkNew<vtkJPEGWriter> writer;
+    writer->SetInputConnection(grab->GetOutputPort());
+    writer->SetQuality(std::clamp(quality, 10, 100));
+    writer->ProgressiveOff();
+    writer->WriteToMemoryOn();
+    writer->Write();
+    vtkUnsignedCharArray* out = writer->GetResult();
+    if (!out || out->GetNumberOfTuples() == 0) return false;
+    jpeg.assign(out->GetPointer(0), out->GetPointer(0) + out->GetNumberOfTuples());
+    return true;
+}
+
 void Viewer::resetCamera()
 {
     vtkCamera* cam = d_->ren->GetActiveCamera();
@@ -447,10 +952,21 @@ void Viewer::run(const Callbacks& cb)
     d.iren = vtkSmartPointer<vtkRenderWindowInteractor>::New();
     vtkNew<AppStyle> style;
     style->onKey = cb.onKey;
+    style->paint = d.paint;
+    d.appStyle = style.GetPointer();
+    if (cb.onPaint) {
+        auto onPaint = cb.onPaint;
+        Viewer* self = this;
+        style->onPaintPx = [self, onPaint](int phase, int x, int y) {
+            double w[3];
+            if (self->displayToWorld(x, y, w)) onPaint(phase, w[0], w[1], w[2]);
+        };
+    }
     d.iren->SetInteractorStyle(style);
     d.iren->SetRenderWindow(d.win);
     d.iren->Initialize();
     d.buildSlider();
+    d.updateHudVisibility();
     vtkNew<vtkCallbackCommand> timer;
     timer->SetCallback(&Impl::onTimer);
     timer->SetClientData(&d);
