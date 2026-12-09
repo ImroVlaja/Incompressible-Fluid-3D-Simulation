@@ -88,6 +88,15 @@ prikazuje najnoviji frame (**UŽIVO**), a kad simulacija završi, pušta sve fra
 Scenariji imaju podešavanja kao uz `--viz` u `fluid_serial`; `--solver`, `--K`, `--omega`, `--set`, `--threads`
 rade isto.
 
+| Verzija | Komanda |
+|---|---|
+| serijska (podrazumijevano) | `fluid_app S10 64` |
+| OpenMP, sve jezgre, `static` | `fluid_app S10 64 --impl omp` |
+| OpenMP, 4 niti, `dynamic` | `fluid_app S10 64 --impl omp --threads 4 --schedule dynamic` |
+
+Isto kao `fluid_serial`: `--threads`/`--schedule` samo uz `--impl omp`. Izabrana verzija piše se u konzoli i u
+gornjem redu prozora (npr. `omp, 6 niti, static`).
+
 | Taster | Šta |
 |---|---|
 | Space | play / pauza (dok se računa: zaustavi praćenje najnovijeg frame-a) |
