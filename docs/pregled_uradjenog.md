@@ -12,6 +12,7 @@
 | MacCormack za brzinu uz `--viz` | — | brzina ostaje semi-Lagrange (`velocityAdvection`), MacCormack samo za c i θ | Traženo je i za brzinu; na 64³ je to proizvodilo šum veličine jedne ćelije i pruge umjesto vrtloga (vidi „Zašto je dim izgledao kao cijev“). Može se uključiti sa `--set velocityAdvection=maccormack`. |
 | Scenarij S5 (kap tinte u vodi) | nema (S0–S4) | `ScenarioId::S5`, `vizOnly`: uvijek sa izmjenama iz `--viz` | Samo za vizualizaciju; nije u matrici E1–E5 (`bench/run_benchmarks.py`) ni u testu T5. |
 | Opcija `noise` programa | nema | uklonjena | Punila je brzine pomoću `std::mt19937`; simulacija ne smije koristiti `std::random`. Nijedan test ni scenarij je nije koristio. |
+| S4 uz `--viz` (prikaz) | puna posuda, izvor na z = 0,85 m | uz `--viz` i u `fluid_app`: voda do 4/5 (`waterLevel` 0,8, iznad poklopac), Gaussov izvor tik ispod površine (z = 0,74 m) sa brzinom prema dolje | Da se u prikazu vidi da boja pada u vodu. Bez `--viz` (mjerenja, T5) S4 je kao u specifikaciji. |
 | Vrijeme koraka | sve faze 0–7 | faze 0–6; dijagnostika (faza 7) u posebnoj koloni `ms_dijagnostika` | Dijagnostika se izvršava samo svakih 10 koraka i nije dio algoritma koji se poredi između implementacija. |
 
 ## Mjerenja (faza B)
@@ -141,7 +142,8 @@ Scenarij samo za vizualizaciju (`makeScenario(ScenarioId::S5, …)` u
 | Parametar | Vrijednost |
 |---|---|
 | fluid | voda, ρ = 1000 kg/m³, ν = 0 |
-| kap | Gaussov oblak σ = 0,05 m, centar (0,52; 0,49; 0,85) m |
+| posuda | napunjena do 4/5 (`waterLevel` = 0,8 m); iznad je zrak, za rješavač poklopac (vidi docs/render.md) |
+| kap | Gaussov oblak σ = 0,05 m, centar (0,52; 0,49; 0,74) m, tik ispod površine vode |
 | ubacivanje | 10 s⁻¹ samo prvih 0,2 s (40 koraka), zatim izvor staje |
 | početna brzina | w → −0,6 m/s u kapi, ponderisano Gaussom, dok izvor radi |
 | uzgon | f_z = b·c, b = −1,5 m/s² (tinta tone) |

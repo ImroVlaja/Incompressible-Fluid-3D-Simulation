@@ -15,7 +15,7 @@ volumen dima, boje i osvjetljenje isti kao u našim ParaView skriptama.
 | 0 | prevođenje VTK-a (`tools/build_vtk.ps1`), CMake opcija `FLUID_WITH_RENDER` | ✅ 2026-12-08 (65 min, 144 MB; ctest 162/162) |
 | 1 | S10 zmaj i S11 čajnik: model + dim + vatra iz simulacije, kamera iz skripte | ✅ 2026-12-08 (PNG provjeren) |
 | 2 | play/pauza, slider, tasteri, tekst sa vremenom, napredak simulacije | 🧪 prozor radi; tasteri/slider čekaju ručnu provjeru |
-| 3 | ostale scene (soba, S1–S3) | — (sada: sivi dim i siva prepreka) |
+| 3 | ostale scene: S1–S3 bijeli dim na crnoj pozadini sa okvirom (S2 sa sivom kuglom), S4/S5 boja u vodi do 4/5, S7/S8 logorska vatra noću, S9 obojena soba; pregrade (S6) još sivi dim i siva prepreka | ✅ 2026-12-13 (S1–S5, S7/S8, S9); S6 — |
 | 4 | `--play <pvd>`, PNG snimci, zip za tim | ✅ 2026-12-08 (zip provjeren; treba ga staviti u GitHub Release) |
 
 ## Šta svako treba imati
@@ -127,3 +127,37 @@ postavljen preko prepreke iz simulacije, ista formula za vatru (`theta / c`). Vr
 | isto sa prozorom (uživo) | 12,8 koraka/s (prikaz uzme dio vremena), ~300 MB RAM-a ukupno |
 | PNG jednog frame-a (1100×900, bez prozora) | ~150 ms (prvi ~1 s: prevođenje shadera) |
 | `--play` 61 frame (S11) iz `.pvd` | učitavanje ~1 s |
+
+## Odbrana: `.bat` fajlovi
+
+U `implementacija/odbrana/` je `meni.bat` (izbor scenarija 1–14 i veličine mreže N, pa `fluid_app`) i po jedan
+fajl za svaki scenarij (`S1_dim.bat`, `S2_prepreka.bat`, … `S14_crtanje.bat`, dvoklik, N = 64, `--impl omp`).
+Svi pozivaju `_pokreni.bat`, koji provjeri da postoji `build\Release\fluid_app.exe` i pokrene ga iz foldera
+`implementacija` (tu su `models/`). Dodatne opcije se mogu dodati iz konzole, npr. `S7_logorska_vatra.bat --size 1600 1000`.
+
+## Izgled scena iz specifikacije (S1–S5) i sobe (S9)
+
+Vrijednosti su u `src/render/SceneStyle.cpp`. Sve scene imaju istu pozadinu kao animirani zmaj (S12): tamnoplavi
+gradijent i mreža poda.
+
+- **S1–S3:** bijeli dim (boje i providnost kao u `viz/render_scenario.py`), tanak okvir kutije, kamera sprijeda i malo
+  odozgo.
+- **S2:** kugla kao siva površ. `FluidSolver` za kuglu pravi mrežu samo za prikaz, a maska ćelija se i dalje računa iz
+  kugle (spec. 2.9, test `S2Obstacle.DisplayMeshMatchesSphereAndMaskIsUnchanged`). Uz izvoz se i za S2 piše
+  `obstacle.stl`, pa se kugla vidi i u `--play` i u skriptama.
+- **S4 (boja u vodi, crvena) i S5 (kap tinte, indigo):** posuda je napunjena do 4/5 (z = 0,8 m). Voda je prozirno
+  plavkasta, sa površinom i svijetlom linijom nivoa na zidovima, a iznad je zrak. Boja ulazi u vodu tik ispod površine
+  i tone. Volumen boje ima manje osvjetljenja (ambient 0,15, diffuse 0,45), da boja ne izblijedi u bijelo, i gušću
+  rampu providnosti, jer je razrijeđena.
+- **S9:** obojena soba sa teksturama (`models/soba/visual`, isto kao `viz/render_room.py`) umjesto sive kolizione mreže,
+  kamera iz `scene.json`, bijel dim kao u skripti. Dijelove sobe čita `src/render/RoomScene.cpp` (test
+  `S9Room.SceneJsonListsTexturedPartsThatExist`). Uz `--gray` se crta siva mreža.
+
+### Voda u S4 i S5 (samo prikaz)
+
+Simulacija ne računa slobodnu površinu. Uz `SimConfig::waterLevel = 0.8` ćelije iznad nivoa vode su za rješavač čvrste
+(poklopac), a mirna površina vode se za ovo strujanje ponaša približno kao zid bez trenja. S5 je i inače samo za
+vizualizaciju. S4 dobija vodu do 4/5 i izvor tik ispod površine samo uz `--viz` (i u `fluid_app`). Bez `--viz` S4 je kao
+u specifikaciji (puna posuda, izvor na z = 0,85 m), pa se mjerenja i test zrcalne simetrije T5 ne mijenjaju (test
+`WaterLevel.LidAboveSurfaceAndSourceInWater`). Nivo se može mijenjati sa `--set waterLevel=0.67`. Ako se mijenja, isti
+broj treba upisati i u `SceneStyle::waterLevel`, da se voda u prikazu poklopi.

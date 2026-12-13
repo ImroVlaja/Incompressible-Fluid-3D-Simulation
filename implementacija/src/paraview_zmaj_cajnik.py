@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# ParaView skripta za S10 (zmaj) i S11 (cajnik): obojen model (zmaj sa ocima) + dim/para kao volumen.
+# ParaView skripta za S10 (zmaj), S11 (cajnik) i S7/S8 (logorska vatra): obojen/teksturisan model + dim kao volumen.
 # Kod zmaja je svjez dim narandzast (vatra) i blijedi u sivo (FIRE = False iskljucuje).
 #
 # Pokretanje: ParaView -> View -> Python Shell -> "Run Script" -> izaberi ovaj fajl,
@@ -28,7 +28,7 @@ try:
 except NameError:                                  # "Run Script" u nekim verzijama nema __file__
     _HERE = os.getcwd()
 SOURCE = os.path.join(_HERE, "..", "output", "cajnik", "fluid_S11_N64.pvd")   # <-- PROMIJENI
-SCENE = None              # "zmaj" ili "cajnik"; None = iz imena fajla (S10 / S11)
+SCENE = None              # "zmaj", "cajnik", "kamp", "kamp_tinja"; None = iz imena fajla (S10, S11, S7, S8)
 MODELS_DIR = os.path.join(_HERE, "..", "models")
 
 VOLUME_MAPPER = "Smart"   # "Smart" = graficka kartica; "Ray Cast Only" = procesor (ako GPU javlja gresku)
@@ -43,7 +43,17 @@ RESOLUTION = [1280, 1280]
 CAMERA = {
     "zmaj": dict(position=[2.05, -1.55, 0.95], focal=[0.55, 0.48, 0.40], angle=28.0),
     "cajnik": dict(position=[1.15, -1.60, 0.78], focal=[0.42, 0.50, 0.42], angle=30.0),
+    # S7/S8 logorska vatra: sprijeda, vatra lijevo, vjetar nosi dim udesno (S8 ima nizak dim, pa je kamera bliza)
+    "kamp": dict(position=[0.86, -1.05, 0.62], focal=[0.52, 0.50, 0.30], angle=40.0),
+    "kamp_tinja": dict(position=[0.80, -0.70, 0.40], focal=[0.50, 0.50, 0.10], angle=36.0),
 }
+# Obojeni model po sceni (models/<ime>_boja.vtp). Logorska vatra ima teksturisan model u models/logorska_vatra
+# (vatra.vtp + tlo.vtp sa teksturama, tools/prepare_logorska_vatra.py), vec u koordinatama simulacije.
+MODEL = {"zmaj": "zmaj", "cajnik": "cajnik"}
+TEXTURED = {"kamp": "logorska_vatra", "kamp_tinja": "logorska_vatra"}
+# Kamp: dim izlazi kroz zid x = 1 (vjetar); od x = FADE_X do zida se postepeno prozire (samo prikaz), da se ne vidi
+# ravna ivica gdje dim nestaje. None = bez toga.
+FADE_X = {"kamp": 0.88, "kamp_tinja": 0.88}
 # Dim: (c, providnost). Rijetki rubovi skoro nevidljivi, jezgro poluprozirno.
 OPACITY = [(0.0, 0.0), (0.03, 0.0), (0.10, 0.03), (0.30, 0.12), (0.60, 0.30), (1.0, 0.60)]
 # Dim: (c, r, g, b). Rijedak dim malo plavkasto-siv, gust bijel.
@@ -79,6 +89,11 @@ try:
 except Exception as exc:
     print('[zmaj_cajnik] vatra: nema theta (%%s) - samo sivi dim' %% exc)
     f = np.zeros_like(c)
+fade_x = %(fade)r
+if fade_x is not None:
+    x = np.asarray(src.Points, dtype=np.float32)[:, 0]
+    t = np.clip((1.0 - x) / (1.0 - fade_x), 0.0, 1.0)
+    c = c * (t * t * (3.0 - 2.0 * t))
 output.PointData.append((c * f).astype(np.float32), 'vatra')
 output.PointData.append((c * (1.0 - f)).astype(np.float32), 'dim')
 """
@@ -111,7 +126,7 @@ base = os.path.basename(SOURCE)
 scene_name = SCENE
 if scene_name is None:
     m = re.search(r"fluid_(S\d+)_N", base)
-    scene_name = {"S10": "zmaj", "S11": "cajnik"}.get(m.group(1) if m else "", "zmaj")
+    scene_name = {"S10": "zmaj", "S11": "cajnik", "S7": "kamp", "S8": "kamp_tinja"}.get(m.group(1) if m else "", "zmaj")
 m_n = re.search(r"_N(\d+)", base)
 n_cells = int(m_n.group(1)) if m_n else 64      # celije po osi; kutija je [0,1]^3
 h = 1.0 / n_cells
@@ -128,11 +143,26 @@ view = GetActiveViewOrCreate("RenderView")
 
 # --- model ---
 mesh_file = os.path.join(os.path.dirname(os.path.abspath(SOURCE)), "obstacle.stl")
-vtp_file = os.path.join(MODELS_DIR, scene_name + "_boja.vtp")
+vtp_file = os.path.join(MODELS_DIR, MODEL.get(scene_name, scene_name) + "_boja.vtp")
 if not os.path.exists(mesh_file):
     raise RuntimeError("Nema %s (fluid_serial ga pise uz --export on)" % mesh_file)
 placed = STLReader(registrationName="prepreka_stl", FileNames=[mesh_file])
-if os.path.exists(vtp_file):
+tex_dir = os.path.join(MODELS_DIR, TEXTURED[scene_name]) if scene_name in TEXTURED else None
+if tex_dir and os.path.exists(os.path.join(tex_dir, "vatra.vtp")):
+    # teksturisan model (vatra sa zarom + sumsko tlo); nocna scena: tamna pozadina
+    for part, tex in (("vatra", "vatra.jpg"), ("tlo", "tlo.jpg")):
+        part_src = XMLPolyDataReader(registrationName=part, FileName=[os.path.join(tex_dir, part + ".vtp")])
+        part_disp = Show(part_src, view)
+        part_disp.Representation = "Surface"
+        ColorBy(part_disp, None)
+        part_disp.Texture = CreateTexture(os.path.join(tex_dir, "textures", tex))
+        set_prop(part_disp, "RepeatTextures", 1)
+        part_disp.Ambient = 0.32
+        part_disp.Diffuse = 0.95
+        part_disp.Specular = 0.2
+    Hide(placed, view)
+    step("model: %s (teksture)" % tex_dir)
+elif os.path.exists(vtp_file):
     # p_sim = centar + s * p_fajl: mjerilo i pomak iz ogradjujucih kvadara (model je samo skaliran i pomjeren)
     model = XMLPolyDataReader(registrationName=scene_name + "_boja", FileName=[vtp_file])
     b0, b1 = bounds_of(model), bounds_of(placed)
@@ -164,7 +194,7 @@ else:
     step("model: %s (sivo)" % mesh_file)
 
 # --- dim / para: volumen ---
-use_fire = FIRE and scene_name == "zmaj"
+use_fire = FIRE and scene_name in ("zmaj", "kamp", "kamp_tinja")
 reader = OpenDataFile(SOURCE)
 RenameSource("dim_" + scene_name, reader)
 try:
@@ -201,7 +231,8 @@ if use_fire:
     split = ProgrammableFilter(registrationName="vatra_i_dim", Input=pts)
     set_prop(split, "OutputDataSetType", "Same as Input")
     set_prop(split, "CopyArrays", 0)
-    split.Script = FIRE_SCRIPT % {"ratio": float(FIRE_RATIO), "a0": float(FIRE_START), "a1": float(FIRE_FULL)}
+    split.Script = FIRE_SCRIPT % {"ratio": float(FIRE_RATIO), "a0": float(FIRE_START), "a1": float(FIRE_FULL),
+                                  "fade": FADE_X.get(scene_name)}
     show_volume(split, "dim", FIRE_SMOKE_COLORS, FIRE_SMOKE_OPACITY, SHADE)
     # isti podaci jos jednom (ParaView ne moze isti izvor dvaput u istom pogledu): kopija samo za vatru
     flame = Calculator(registrationName="vatra", Input=split)
@@ -230,8 +261,9 @@ view.CameraViewAngle = cam["angle"]
 set_prop(view, "UseColorPaletteForBackground", 0)
 if not set_prop(view, "BackgroundColorMode", "Gradient"):
     set_prop(view, "UseGradientBackground", 1)
-set_prop(view, "Background", [0.04, 0.05, 0.09])
-set_prop(view, "Background2", [0.20, 0.22, 0.30])
+night = scene_name in TEXTURED      # logorska vatra: noc (tamnija pozadina, kao fluid_app)
+set_prop(view, "Background", [0.003, 0.004, 0.006] if night else [0.04, 0.05, 0.09])
+set_prop(view, "Background2", [0.003, 0.004, 0.006] if night else [0.20, 0.22, 0.30])   # noc: jednobojno, bez linije horizonta
 
 scene = GetAnimationScene()
 scene.UpdateAnimationUsingDataTimeSteps()

@@ -476,7 +476,7 @@ int main(int argc, char** argv)
                 vti.fields.theta = cfg.useTemperature;
                 job.series = std::make_unique<VtiSeriesWriter>(o.exportDir, cfg.name, n, vti);
                 if (!job.series->open()) { std::fprintf(stderr, "Ne mogu napraviti %s\n", o.exportDir.c_str()); return 1; }
-                if (cfg.hasMesh) writeBinaryStl(mesh, (fs::path(o.exportDir) / "obstacle.stl").string());
+                if (!mesh.empty()) writeBinaryStl(mesh, (fs::path(o.exportDir) / "obstacle.stl").string());   // mreza ili kugla (S2)
             }
         }
 

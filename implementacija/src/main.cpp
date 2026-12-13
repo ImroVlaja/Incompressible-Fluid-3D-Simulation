@@ -149,8 +149,8 @@ namespace {
         std::fprintf(stderr,
             "Upotreba: fluid_serial [S0..S14] [N] [broj_koraka] [opcije]\n"
             "Scenariji: S0-S4 iz specifikacije; samo za vizualizaciju (rade kao uz --viz):\n"
-            "  S5 kap tinte u vodi | S6 dvije prepreke (models/baffles.obj) | S7 kamp (models/camp.obj)\n"
-            "  S8 kamp, dim nize i sporije (models/camp.obj) | S9 hodnik i soba (models/soba)\n"
+            "  S5 kap tinte u vodi | S6 dvije prepreke (models/baffles.stl) | S9 hodnik i soba (models/soba)\n"
+            "  S7 logorska vatra na vjetru (models/logorska_vatra) | S8 ista vatra tinja: gust, nizak dim\n"
             "  S10 zmaj izdise dim kroz usta (models/zmaj.stl) | S11 cajnik, para iz sipke (models/cajnik.stl)\n"
             "  S12 animirani zmaj, izvor prati usta (models/fatalis_anim, tools/prepare_fatalis.py)\n"
             "  S13 aerotunel: stub u struji zraka, Karmanova vrtlozna staza (uz --probe: Strouhalov broj)\n"
@@ -198,7 +198,7 @@ namespace {
             "Primjeri:\n"
             "  fluid_serial S2 64 200 --export on --export-every 5 --export-fields c,solid\n"
             "  fluid_serial --impl serial --scenario S1 --N 64 --steps 200 --warmup 10 --out rezultati.csv\n"
-            "  fluid_serial S7 64 --export on --mesh-pos 0.5,0.5,0.2 --mesh-size 0.9 --mesh-up y --set cx=0.4\n",
+            "  fluid_serial S7 64 --impl omp --export on --export-dir output/kamp --set tunnelSpeed=0.6 --set windGust=0\n",
             joined(kBuiltImpls).c_str(), VTKExporter::zlibAvailable() ? "zlib" : "none (zlib nije ugradjen)");
     }
 
@@ -640,7 +640,7 @@ int main(int argc, char** argv) {
             }
         }
         // Mreza se izvozi jednom (ne mijenja se u vremenu), vec postavljena u koordinate simulacije.
-        if (series && cfg.hasMesh) {
+        if (series && !solver.obstacleMesh().empty()) {   // mreza ili kugla (S2)
             const std::string stlPath = (std::filesystem::path(opt.dir) / "obstacle.stl").string();
             if (!writeBinaryStl(solver.obstacleMesh(), stlPath)) {
                 std::fprintf(stderr, "Greska: ne mogu upisati %s\n", stlPath.c_str());

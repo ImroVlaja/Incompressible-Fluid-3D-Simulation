@@ -201,6 +201,7 @@ if(FLUID_WITH_RENDER)
         src/render/FrameStore.cpp
         src/render/MovieWriter.cpp
         src/render/PvdLoader.cpp
+        src/render/RoomScene.cpp
         src/render/SceneStyle.cpp
         src/render/Viewer.cpp)
     target_link_libraries(fluid_app PRIVATE fluid_core ${VTK_LIBRARIES})
@@ -228,7 +229,7 @@ if(FLUID_BUILD_TESTS)
     enable_testing()
     # AnimatedMesh (citac prikaz.bin) i MovieWriter (GIF/AVI) nemaju VTK zavisnosti, pa se testiraju i bez FLUID_WITH_RENDER.
     add_executable(test_solver tests/test_solver.cpp tests/test_bench.cpp tests/test_viz.cpp tests/test_omp.cpp
-        src/render/AnimatedMesh.cpp src/render/MovieWriter.cpp)
+        src/render/AnimatedMesh.cpp src/render/MovieWriter.cpp src/render/RoomScene.cpp)
     target_link_libraries(test_solver PRIVATE fluid_core GTest::gtest_main)
     fluid_copy_openmp_dll(test_solver)
     # testovi koji citaju modele (models/...) ne zavise od radnog foldera ctest-a

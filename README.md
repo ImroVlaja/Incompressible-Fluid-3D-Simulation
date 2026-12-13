@@ -40,3 +40,24 @@ build\Release\fluid_serial.exe S11 96 --export on --export-dir output/cajnik
 Prikaz u ParaView-u (obojen model + dim): `implementacija/src/paraview_zmaj_cajnik.py`; video bez ParaView-a:
 `python viz/render_zmaj_cajnik.py implementacija/output/zmaj/fluid_S10_N96.pvd --video zmaj.mp4`.
 Detalji su u [docs/scene_zmaj_cajnik.md](docs/scene_zmaj_cajnik.md).
+
+## S7 i S8: logorska vatra
+
+```powershell
+cd implementacija
+build\Release\fluid_app.exe S7 64 --impl omp      # noć, vatra gori: plamen, dim se diže i vjetar ga nosi
+build\Release\fluid_app.exe S8 64 --impl omp      # vatra tinja: gust, težak dim se vuče nisko po tlu
+build\Release\fluid_serial.exe S7 64 --impl omp --export on --export-dir output/kamp
+```
+
+Video bez ParaView-a: `python viz/render_zmaj_cajnik.py implementacija/output/kamp/fluid_S7_N64.pvd --video kamp.mp4`.
+Model "Camp fire" autora Joe (Sketchfab, CC-BY-4.0), teksturisan i prikazan kao animirani zmaj. Detalji (priprema modela,
+svjetlo vatre, vjetar sa prizemnim slojem, parametri) su u [docs/logorska_vatra.md](docs/logorska_vatra.md).
+
+## Odbrana
+
+`implementacija/odbrana/meni.bat` nudi izbor scenarija (1–14) i veličine mreže, pa pokreće `fluid_app`. Za svaki
+scenarij postoji i poseban `.bat` (npr. `S2_prepreka.bat`, `S7_logorska_vatra.bat`) koji se pokreće dvoklikom.
+Prije prvog pokretanja: `cmake --preset vs2022-render` i `cmake --build --preset render` (iz `implementacija`).
+Detalji su u [docs/render.md](docs/render.md#odbrana-bat-fajlovi).
+

@@ -39,12 +39,20 @@ void FluidSolver::applyBoundaries() {
     // Projekcija mijenja samo unutrasnje stranice (i = 1..n-1), pa ova vrijednost ostaje; pritisak na tim
     // stranicama i dalje ima Neumannov uslov (udio au = 0), sto je ispravno za zadanu brzinu.
     if (cfg_.tunnel.enabled) {
-        const float U = tunnelSpeed();
-        for (int k = 0; k < n; ++k)
+        const float U0 = tunnelSpeed();
+        const auto& tc = cfg_.tunnel;
+        for (int k = 0; k < n; ++k) {
+            float U = U0;
+            if (tc.profileHeight > 0.0f) {   // prizemni sloj (S7, S8)
+                const float z = (static_cast<float>(k) + 0.5f) * g.h();
+                const float x = std::clamp((z - tc.profileBase) / tc.profileHeight, 0.0f, 1.0f);
+                U *= std::pow(x, tc.profileExponent);
+            }
             for (int j = 0; j < n; ++j) {
                 g.u[g.idxU(0, j, k)] = g.solid[g.idxC(0, j, k)] ? 0.0f : U;
                 g.u[g.idxU(n, j, k)] = g.solid[g.idxC(n - 1, j, k)] ? 0.0f : U;
             }
+        }
     }
 }
 
@@ -56,6 +64,12 @@ float FluidSolver::tunnelSpeed() const {
     if (t.rampTime > 0.0f) {
         const float x = std::min(1.0f, time / t.rampTime);
         r = x * x * (3.0f - 2.0f * x);
+    }
+    // Naleti vjetra (S7, S8): ista funkcija kao naleti izvora u Source.cpp; S13 ih nema (gustAmplitude = 0).
+    if (t.gustAmplitude > 0.0f) {
+        const double ft = 2.0 * 3.14159265358979323846 * static_cast<double>(t.gustFrequency) * static_cast<double>(time);
+        const double s = 0.55 * std::sin(ft) + 0.30 * std::sin(2.13 * ft + 1.7) + 0.15 * std::sin(4.37 * ft + 4.1);
+        r *= std::max(0.0f, 1.0f + t.gustAmplitude * static_cast<float>(s));
     }
     return t.speed * r;
 }

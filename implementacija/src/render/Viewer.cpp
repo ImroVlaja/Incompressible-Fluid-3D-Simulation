@@ -1,4 +1,5 @@
 #include "render/Viewer.h"
+#include "render/RoomScene.h"
 
 #include <vtkActor.h>
 #include <vtkActor2D.h>
@@ -8,12 +9,15 @@
 #include <vtkCellData.h>
 #include <vtkCellDataToPointData.h>
 #include <vtkColorTransferFunction.h>
+#include <vtkCubeSource.h>
 #include <vtkCommand.h>
 #include <vtkCoordinate.h>
 #include <vtkFloatArray.h>
 #include <vtkGPUVolumeRayCastMapper.h>
 #include <vtkImageData.h>
+#include <vtkImageReader2.h>
 #include <vtkInteractorStyleTrackballCamera.h>
+#include <vtkJPEGReader.h>
 #include <vtkJPEGWriter.h>
 #include <vtkLight.h>
 #include <vtkNew.h>
@@ -53,7 +57,9 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <stdexcept>
+#include <vector>
 
 #include "render/AnimatedMesh.h"
 
@@ -116,6 +122,8 @@ constexpr double kText[3] = {0.93, 0.94, 0.97};
 constexpr double kDim[3] = {0.62, 0.66, 0.76};
 constexpr double kAccent[3] = {1.00, 0.62, 0.22};
 constexpr double kPanel[3] = {0.06, 0.07, 0.10};
+constexpr double kTextOnLight[3] = {0.10, 0.11, 0.16};   // svijetla pozadina (SceneStyle::lightBackground)
+constexpr double kDimOnLight[3] = {0.32, 0.34, 0.42};
 
 void styleText(vtkTextProperty* p, int size, const double* color, bool bold = false)
 {
@@ -197,9 +205,14 @@ struct Viewer::Impl {
     vtkSmartPointer<vtkPoints> animPts;
     std::vector<float>         animBuf;
     double                     animTime = -1.0;
+    // Svjetlo vatre (SceneStyle::fireLight): jacina prati kolicinu vatre; firePeak je izgladjen maksimum.
+    vtkSmartPointer<vtkLight>  fireLight;
+    double                     firePeak = 0.0;
 
     void buildModel(const TriMesh& mesh);
     bool buildAnimatedModel(const std::string& dir);
+    bool buildRoom(const std::string& dir);
+    void buildWater();
     void buildVolumes();
     void buildLights();
     void buildFloor();
@@ -224,10 +237,17 @@ Viewer::Viewer(const SceneStyle& style, int n, const TriMesh& mesh, const Viewer
 
     // Blagi gradijent: tamnoplavo gore, skoro crno dolje (kao studijska pozadina).
     const double* bg = style.background;
-    d_->ren->GradientBackgroundOn();
-    d_->ren->SetBackground(bg[0] * 0.45, bg[1] * 0.45, bg[2] * 0.45);
-    d_->ren->SetBackground2(std::min(1.0, bg[0] * 1.9 + 0.03), std::min(1.0, bg[1] * 1.9 + 0.04),
-                            std::min(1.0, bg[2] * 1.9 + 0.07));
+    if (style.solidBackground) {
+        // jednobojna pozadina: noc (S7/S8, iste tame kao tlo u daljini, pa nema linije horizonta), crna (S1-S3),
+        // bijela (tinta, S4/S5)
+        d_->ren->GradientBackgroundOff();
+        d_->ren->SetBackground(bg[0], bg[1], bg[2]);
+    } else {
+        d_->ren->GradientBackgroundOn();
+        d_->ren->SetBackground(bg[0] * 0.45, bg[1] * 0.45, bg[2] * 0.45);
+        d_->ren->SetBackground2(std::min(1.0, bg[0] * 1.9 + 0.03), std::min(1.0, bg[1] * 1.9 + 0.04),
+                                std::min(1.0, bg[2] * 1.9 + 0.07));
+    }
     d_->ren->UseDepthPeelingOn();
     d_->ren->UseFXAAOn();
     d_->win->AddRenderer(d_->ren);
@@ -239,7 +259,12 @@ Viewer::Viewer(const SceneStyle& style, int n, const TriMesh& mesh, const Viewer
 
     const std::string animDir =
         style.animatedDir.empty() ? std::string() : (std::filesystem::path(opt.modelsDir) / style.animatedDir).string();
-    if (animDir.empty() || !d_->buildAnimatedModel(animDir)) d_->buildModel(mesh);
+    const std::string roomDir =
+        style.roomDir.empty() ? std::string() : (std::filesystem::path(opt.modelsDir) / style.roomDir).string();
+    bool modelDone = !animDir.empty() && d_->buildAnimatedModel(animDir);
+    if (!modelDone && !roomDir.empty() && !opt.gray) modelDone = d_->buildRoom(roomDir);
+    if (!modelDone) d_->buildModel(mesh);
+    d_->buildWater();
     d_->buildFloor();
     d_->buildBox();
     d_->buildVolumes();
@@ -369,10 +394,15 @@ bool Viewer::Impl::buildAnimatedModel(const std::string& dir)
         vtkProperty* prop = actor->GetProperty();
         const std::string& tex = anim.textures[mat];
         if (!opt.gray && !tex.empty()) {
-            vtkNew<vtkPNGReader> png;
-            png->SetFileName(tex.c_str());
+            // .jpg (logorska vatra) ili .png (zmaj)
+            const std::string ext = std::filesystem::path(tex).extension().string();
+            vtkSmartPointer<vtkImageReader2> reader;
+            if (ext == ".jpg" || ext == ".jpeg" || ext == ".JPG") reader = vtkSmartPointer<vtkJPEGReader>::New();
+            else reader = vtkSmartPointer<vtkPNGReader>::New();
+            reader->SetFileName(tex.c_str());
             vtkNew<vtkTexture> texture;
-            texture->SetInputConnection(png->GetOutputPort());
+            texture->SetInputConnection(reader->GetOutputPort());
+            texture->RepeatOn();   // uv modela vatre izlaze iz [0, 1] (tekstura se ponavlja, kao u glTF-u)
             texture->InterpolateOn();
             texture->MipmapOn();
             actor->SetTexture(texture);
@@ -380,7 +410,7 @@ bool Viewer::Impl::buildAnimatedModel(const std::string& dir)
         } else {
             prop->SetColor(0.78, 0.78, 0.82);
         }
-        prop->SetAmbient(0.55);
+        prop->SetAmbient(style.modelAmbient);
         prop->SetDiffuse(0.95);
         prop->SetSpecular(0.20);
         prop->SetSpecularPower(20);
@@ -390,6 +420,108 @@ bool Viewer::Impl::buildAnimatedModel(const std::string& dir)
         modelActors.push_back(actor.Get());
     }
     return true;
+}
+
+// Obojena soba (S9): dijelovi iz scene.json (tools/prepare_room.py) sa bojom i teksturom, kao load_room u
+// viz/render_room.py. Vraca false ako sobe nema (tada se crta siva koliziona mreza).
+bool Viewer::Impl::buildRoom(const std::string& dir)
+{
+    std::vector<RoomPart> parts;
+    try {
+        parts = loadRoomScene(dir);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "Soba: %s; crta se prepreka\n", e.what());
+        return false;
+    }
+    std::map<std::string, vtkSmartPointer<vtkTexture>> textures;
+    int shown = 0;
+    for (const RoomPart& part : parts) {
+        const std::filesystem::path file = std::filesystem::path(dir) / part.file;
+        if (!std::filesystem::exists(file)) continue;
+        vtkNew<vtkXMLPolyDataReader> reader;
+        reader->SetFileName(file.string().c_str());
+        vtkNew<vtkPolyDataMapper> mapper;
+        mapper->SetInputConnection(reader->GetOutputPort());
+        mapper->ScalarVisibilityOff();
+        vtkNew<vtkActor> actor;
+        actor->SetMapper(mapper);
+        vtkProperty* prop = actor->GetProperty();
+        prop->SetColor(part.color[0], part.color[1], part.color[2]);
+        prop->SetAmbient(0.15);
+        prop->SetDiffuse(0.80);
+        prop->SetSpecular(part.specular);
+        prop->SetSpecularPower(20);
+        prop->SetOpacity(part.opacity);
+        const std::filesystem::path tex = std::filesystem::path(dir) / part.texture;
+        if (!part.texture.empty() && std::filesystem::exists(tex)) {
+            auto it = textures.find(part.texture);
+            if (it == textures.end()) {
+                const std::string ext = tex.extension().string();
+                vtkSmartPointer<vtkImageReader2> img;
+                if (ext == ".jpg" || ext == ".jpeg" || ext == ".JPG") img = vtkSmartPointer<vtkJPEGReader>::New();
+                else img = vtkSmartPointer<vtkPNGReader>::New();
+                img->SetFileName(tex.string().c_str());
+                auto t = vtkSmartPointer<vtkTexture>::New();
+                t->SetInputConnection(img->GetOutputPort());
+                t->InterpolateOn();
+                t->RepeatOn();
+                t->MipmapOn();
+                it = textures.emplace(part.texture, t).first;
+            }
+            actor->SetTexture(it->second);
+        }
+        ren->AddActor(actor);
+        modelActors.push_back(actor.Get());
+        ++shown;
+    }
+    return shown > 0;
+}
+
+// Voda do nivoa (S4, S5): prozirno plavkasto tijelo vode od dna do waterLevel, povrsina sa odsjajem i svijetla linija
+// nivoa na zidovima posude. Iznad je zrak (u simulaciji poklopac, SimConfig::waterLevel).
+void Viewer::Impl::buildWater()
+{
+    const double L = style.waterLevel;
+    if (!(L > 0.0)) return;
+    ren->UseDepthPeelingForVolumesOn();   // tinta u prozirnoj vodi: volumen i providna povrs u ispravnom redoslijedu
+    vtkNew<vtkCubeSource> body;
+    body->SetBounds(0.0, 1.0, 0.0, 1.0, 0.0, L);
+    vtkNew<vtkPolyDataMapper> bm;
+    bm->SetInputConnection(body->GetOutputPort());
+    vtkNew<vtkActor> ba;
+    ba->SetMapper(bm);
+    ba->GetProperty()->SetColor(0.30, 0.55, 0.85);
+    ba->GetProperty()->SetOpacity(0.10);
+    ba->PickableOff();
+    ren->AddActor(ba);
+
+    vtkNew<vtkPlaneSource> surface;
+    surface->SetOrigin(0.0, 0.0, L);
+    surface->SetPoint1(1.0, 0.0, L);
+    surface->SetPoint2(0.0, 1.0, L);
+    vtkNew<vtkPolyDataMapper> sm;
+    sm->SetInputConnection(surface->GetOutputPort());
+    vtkNew<vtkActor> sa;
+    sa->SetMapper(sm);
+    sa->GetProperty()->SetColor(0.55, 0.78, 1.0);
+    sa->GetProperty()->SetOpacity(0.22);
+    sa->GetProperty()->SetSpecular(0.8);
+    sa->GetProperty()->SetSpecularPower(40);
+    sa->PickableOff();
+    ren->AddActor(sa);
+
+    vtkNew<vtkOutlineSource> line;   // linija nivoa vode na zidovima
+    line->SetBounds(0.0, 1.0, 0.0, 1.0, L, L);
+    vtkNew<vtkPolyDataMapper> lm;
+    lm->SetInputConnection(line->GetOutputPort());
+    vtkNew<vtkActor> la;
+    la->SetMapper(lm);
+    la->GetProperty()->SetColor(0.55, 0.80, 1.0);
+    la->GetProperty()->SetOpacity(0.95);
+    la->GetProperty()->LightingOff();
+    la->GetProperty()->SetLineWidth(1.5);
+    la->PickableOff();
+    ren->AddActor(la);
 }
 
 // Pod: rijetka mreza (10 cm) na z = 0 preko kvadrata kutije, da scena ima "tlo" i osjecaj velicine. Bez pune
@@ -411,7 +543,7 @@ void Viewer::Impl::buildFloor()
     ga->GetProperty()->LightingOff();
     ga->GetProperty()->SetLineWidth(1.0);
     ga->PickableOff();
-    ga->SetVisibility(opt.floor ? 1 : 0);
+    ga->SetVisibility(opt.floor && style.showFloor ? 1 : 0);   // npr. nocna scena ima svoje tlo (P i dalje pali mrezu)
     ren->AddActor(ga);
     floorActors.push_back(ga.Get());
 }
@@ -424,10 +556,10 @@ void Viewer::Impl::buildBox()
     m->SetInputConnection(src->GetOutputPort());
     boxActor = vtkSmartPointer<vtkActor>::New();
     boxActor->SetMapper(m);
-    boxActor->GetProperty()->SetColor(0.55, 0.62, 0.80);
-    boxActor->GetProperty()->SetOpacity(0.45);
+    boxActor->GetProperty()->SetColor(style.boxColor[0], style.boxColor[1], style.boxColor[2]);
+    boxActor->GetProperty()->SetOpacity(style.boxOpacity);
     boxActor->GetProperty()->LightingOff();
-    boxActor->SetVisibility(opt.box ? 1 : 0);
+    boxActor->SetVisibility(opt.box || style.showBox ? 1 : 0);
     ren->AddActor(boxActor);
 }
 
@@ -458,8 +590,8 @@ void Viewer::Impl::buildVolumes()
         vp->SetColor(color);
         vp->SetInterpolationTypeToLinear();
         vp->SetShade(ls.shade ? 1 : 0);
-        vp->SetAmbient(0.45);
-        vp->SetDiffuse(0.7);
+        vp->SetAmbient(ls.ambient);
+        vp->SetDiffuse(ls.diffuse);
         vp->SetSpecular(0.0);
         vp->SetScalarOpacityUnitDistance(2.0 * h);
         Layer L;
@@ -499,9 +631,23 @@ void Viewer::Impl::buildLights()
         light->SetLightTypeToSceneLight();
         light->SetPosition(l[0], l[1], l[2]);
         light->SetFocalPoint(0.5, 0.5, 0.3);
-        light->SetIntensity(l[3]);
+        light->SetIntensity(style.night ? 0.70 * l[3] : l[3]);   // noc: mjesecina (plavkasta)
+        if (style.night) light->SetDiffuseColor(0.62, 0.70, 1.0);
         light->SetAmbientColor(1.0, 1.0, 1.0);
         ren->AddLight(light);
+    }
+    if (style.fireLight) {
+        // Tackasto narandzasto svjetlo u vatri, slabi sa udaljenoscu (kao fire_light u viz/render_zmaj_cajnik.py).
+        fireLight = vtkSmartPointer<vtkLight>::New();
+        fireLight->SetLightTypeToSceneLight();
+        fireLight->PositionalOn();
+        fireLight->SetConeAngle(180.0);
+        fireLight->SetPosition(style.fireLightPos);
+        fireLight->SetFocalPoint(style.fireLightPos[0], style.fireLightPos[1], 0.0);
+        fireLight->SetColor(1.0, 0.56, 0.22);
+        fireLight->SetAttenuationValues(0.35, 1.2, 4.0);
+        fireLight->SetIntensity(style.fireLightLevel >= 0.0 ? style.fireLightLevel : 1.0);
+        ren->AddLight(fireLight);
     }
 }
 
@@ -511,11 +657,13 @@ void Viewer::Impl::buildText()
         a->GetPositionCoordinate()->SetCoordinateSystemToNormalizedDisplay();
         a->GetPositionCoordinate()->SetValue(x, y);
     };
-    // naslov + status gore lijevo
-    styleText(title->GetTextProperty(), 24, kText, true);
+    // naslov + status gore lijevo (na svijetloj pozadini, npr. tinta u S4/S5, tamni tekst)
+    const double* textCol = style.lightBackground ? kTextOnLight : kText;
+    const double* dimCol = style.lightBackground ? kDimOnLight : kDim;
+    styleText(title->GetTextProperty(), 24, textCol, true);
     title->GetTextProperty()->SetVerticalJustificationToTop();
     place(title, 0.022, 0.972);
-    styleText(status->GetTextProperty(), 14, kDim);
+    styleText(status->GetTextProperty(), 14, dimCol);
     status->GetTextProperty()->SetVerticalJustificationToTop();
     status->GetTextProperty()->SetLineSpacing(1.25);
     place(status, 0.022, 0.925);
@@ -552,7 +700,7 @@ void Viewer::Impl::buildText()
     place(helpPanel, 0.5, 0.52);
     helpPanel->SetVisibility(0);
     // jedan red dolje desno: kako do pomoci
-    styleText(hint->GetTextProperty(), 12, kDim);
+    styleText(hint->GetTextProperty(), 12, dimCol);
     hint->GetTextProperty()->SetJustificationToRight();
     hint->SetInput("H  pomoc   |   Space  play   |   V  video   G  GIF   S  slika");
     place(hint, 0.978, 0.085);
@@ -644,6 +792,28 @@ void Viewer::showFrame(const std::vector<float>& c, const std::vector<float>& th
     vtkImageData* pts = vtkImageData::SafeDownCast(d.c2p->GetOutput());
     if (!pts) return;
 
+    // Dim izlazi kroz zid x = 1 (S7, S8): od x = fadeOutletX do zida se postepeno prozire (samo prikaz), isto kao
+    // fade_x u viz/render_zmaj_cajnik.py. Mijenja se samo izlaz c2p (tacke), ne podaci simulacije.
+    if (d.style.fadeOutletX > 0.0 && d.style.fadeOutletX < 1.0) {
+        if (auto* pcf = vtkFloatArray::SafeDownCast(pts->GetPointData()->GetArray("c"))) {
+            int    dims[3];
+            double org[3], sp[3];
+            pts->GetDimensions(dims);
+            pts->GetOrigin(org);
+            pts->GetSpacing(sp);
+            std::vector<float> fade(static_cast<std::size_t>(std::max(dims[0], 1)));
+            for (int i = 0; i < dims[0]; ++i) {
+                const double x = org[0] + sp[0] * i;
+                double t = std::clamp((1.0 - x) / (1.0 - d.style.fadeOutletX), 0.0, 1.0);
+                fade[static_cast<std::size_t>(i)] = static_cast<float>(t * t * (3.0 - 2.0 * t));
+            }
+            float* p = pcf->GetPointer(0);
+            const vtkIdType np = pcf->GetNumberOfTuples();
+            for (vtkIdType k = 0; k < np; ++k) p[k] *= fade[static_cast<std::size_t>(k % dims[0])];
+            pcf->Modified();
+        }
+    }
+
     if (d.style.fire) {
         // Kao Smoke.load u viz/render_zmaj_cajnik.py: f = smoothstep(start, full, theta / (c + 0.02) / ratio),
         // vatra = c * f, dim = c * (1 - f). Svjez dim (visoka theta po kolicini dima) je vatra.
@@ -666,6 +836,15 @@ void Viewer::showFrame(const std::vector<float>& c, const std::vector<float>& th
         }
         d.fireArr->Modified();
         d.smokeArr->Modified();
+        if (d.fireLight && d.style.fireLightLevel < 0.0) {
+            // jacina prati kolicinu vatre u frameu (izgladjen maksimum, da prvi frameovi bez vatre ne pojacaju ostale)
+            double amount = 0.0;
+            const float* fv = d.fireArr->GetPointer(0);
+            for (vtkIdType i = 0; i < np; ++i) amount += fv[i];
+            d.firePeak = std::max({d.firePeak * 0.995, amount, 1e-6});
+            const double level = std::min(1.0, amount / d.firePeak);
+            d.fireLight->SetIntensity(d.fireOn ? 0.55 + 1.25 * level : 0.0);
+        }
         pts->GetPointData()->AddArray(d.fireArr);
         pts->GetPointData()->AddArray(d.smokeArr);
     }
@@ -832,6 +1011,8 @@ bool Viewer::toggleFire()
     if (!d_->style.fire) return false;
     d_->fireOn = !d_->fireOn;
     d_->applyOpacity();
+    if (d_->fireLight && !d_->fireOn) d_->fireLight->SetIntensity(0.0);   // vrati se sa sljedecim frameom
+    if (d_->fireLight && d_->fireOn && d_->style.fireLightLevel >= 0.0) d_->fireLight->SetIntensity(d_->style.fireLightLevel);
     return d_->fireOn;
 }
 

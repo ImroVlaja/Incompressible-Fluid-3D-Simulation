@@ -16,6 +16,99 @@ struct Anchor {
 Anchor placeAnchor(const MeshObstacle& m, double lx, double ly, double lz) {
     return {m.cx + m.size * lx, m.cy + m.size * ly, m.cz + m.size * lz};
 }
+
+// S7 i S8: logorska vatra (models/logorska_vatra, tools/prepare_logorska_vatra.py; model "Camp fire" autora Joe sa
+// Sketchfab-a, CC-BY-4.0, vidi models/camp_fire/license.txt): krug kamenja precnika 0.5 m sa pepelom, dva polusagorjela
+// panja i grancicama. Kolizija (zatvoreni dijelovi modela) je vec u koordinatama simulacije; vatra je pri x ~ 0.37,
+// uz vjetar od zida x = 0, pa dim ide preko kutije i izlazi kroz zid x = 1. Prikaz je kao kod animiranog zmaja:
+// teksturisan model (sa "upecenim" zarom) i sumsko tlo oko vatre (models/logorska_vatra/prikaz.bin).
+//   Vjetar: aerotunel kao u S13 (ulaz = izlaz kroz zidove x), bez pruga boje, sa sporim nepravilnim naletima
+//   (tunnel.gust*) i prizemnim slojem (pri tlu slabiji); zbog izlaza dim napusta kutiju umjesto da se skuplja pod
+//   plafonom kao u zatvorenoj sobi.
+//   Vatra: Gaussov izvor iznad sredine zara (tezisni centar emisione teksture modela), tik iznad panjeva; treperenje
+//   plamena su brzi nepravilni naleti (gustAmplitude) i njihanje (wobbleAngle). Odnos thetaRate / smokeRate = 24 / 28
+//   kao kod zmaja, pa fluid_app i viz/render_zmaj_cajnik.py svjez, vruc dim crtaju kao vatru (theta / c), a ohladjen
+//   kao dim.
+//   S8 (smoldering = true): vatra tinja (vlazna drva): mnogo dima, malo toplote (theta / c ~ 0.47, zar bez plamena),
+//   dim je tezi od zraka (alpha) i brzo se hladi; poslije t* ~ ln(beta * 0.47 / alpha) / coolingK se spusta i vjetar
+//   ga vuce nisko preko tla.
+// Sidro (ispis tools/prepare_logorska_vatra.py): sredina zara (0.3714, 0.4713); najvisa tacka mreze iznad nje
+// (tanka grancica) z = 0.0635.
+void setupCamp(SimConfig& cfg, bool smoldering) {
+    cfg.vizOnly = true;
+    cfg.rho = kRhoAir;
+    cfg.useTemperature = true;
+    cfg.hasMesh = true;
+    cfg.mesh.path = "models/logorska_vatra/kolizija.stl";
+    cfg.mesh.placed = true;         // tacke su vec u koordinatama simulacije
+    // Izvor je u procjepu izmedju panjeva (na N = 64 drva su do z ~ 0.09 sa strane, a ispod sredine zara je pepeo),
+    // pa plamen izlazi izmedju drva.
+    const Anchor fire{ 0.3714, 0.4713, 0.045 };
+    cfg.hasSource = true;
+    cfg.source = Sphere{ fire.x, fire.y, fire.z, 0.03 };
+
+    cfg.tunnel.enabled = true;
+    cfg.tunnel.dyeSpacing = 0.0f;   // bez pruga boje
+    cfg.tunnel.rampTime = 1.5f;     // vjetar se digne postepeno, dok se vatra rasplamsa
+    cfg.tunnel.profileBase = 0.0f;  // tlo je pod kutije
+    cfg.tunnel.profileHeight = 0.35f;   // pri vatri slabije, puna brzina od ~0.35 m navise
+    cfg.tunnel.profileExponent = 0.35f;
+
+    cfg.steps = 1600;               // 8 s
+    cfg.exportEvery = 5;
+    cfg.pressureSolver = PressureSolver::RedBlack;
+    cfg.sorOmega = 1.8f;
+    cfg.jacobiIters = 40;
+    cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+    cfg.scalarAdvection = AdvectionScheme::MacCormack;
+    cfg.conserveScalarMass = false; // dim izlazi kroz zid x = 1
+
+    auto& gs = cfg.gaussian;
+    gs.enabled = true;
+    gs.cx = fire.x;
+    gs.cy = fire.y;
+    gs.cz = fire.z;
+    gs.rampTime = 0.6f;
+    gs.seed = smoldering ? 8 : 7;
+    if (!smoldering) {
+        cfg.alpha = 0.0f;
+        cfg.beta = 8.0f;            // vruc plamen: jak uzgon, ali se brzo hladi (kratki jezici plamena, pa dim)
+        cfg.coolingK = 2.0f;
+        cfg.smokeDecay = 0.20f;     // dim se na otvorenom razrjedjuje dok putuje
+        cfg.vorticityEps = 10.0f;
+        cfg.tunnel.speed = 0.35f;   // lagan povjetarac; pri vrhu plamena (~0.1 m) ~0.2 m/s (profil)
+        cfg.tunnel.gustAmplitude = 0.45f;
+        cfg.tunnel.gustFrequency = 0.18f;
+        gs.sigma = 0.030f;          // zar je sirok (panjevi ~0.25 m)
+        gs.smokeRate = 28.0f;
+        gs.thetaRate = 24.0f;
+        gs.inflowSpeed = 0.35f;     // plamen gura dim naviso
+        gs.noiseAmplitude = 0.35f;
+        gs.gustAmplitude = 0.6f;    // treperenje plamena
+        gs.gustFrequency = 2.2f;
+        gs.wobbleAngle = 0.3f;
+        gs.wobbleFrequency = 1.3f;
+    } else {
+        cfg.alpha = 0.9f;           // dim tezi od zraka: kad se ohladi, spusta se
+        cfg.beta = 4.0f;
+        cfg.coolingK = 2.0f;
+        cfg.smokeDecay = 0.04f;     // gust dim dugo ostaje
+        cfg.vorticityEps = 8.0f;
+        cfg.tunnel.speed = 0.30f;
+        cfg.tunnel.gustAmplitude = 0.35f;
+        cfg.tunnel.gustFrequency = 0.15f;
+        gs.sigma = 0.034f;
+        gs.smokeRate = 45.0f;
+        gs.thetaRate = 21.0f;       // theta / c ~ 0.47: bez visokog plamena; zar svijetli samo u jezgru izvora (c tamo
+                                    // dostigne 1 prije theta, pa theta / c raste)
+        gs.inflowSpeed = 0.15f;     // dim tek izlazi iz drva
+        gs.noiseAmplitude = 0.3f;
+        gs.gustAmplitude = 0.5f;    // dim izlazi u oblacicima
+        gs.gustFrequency = 0.8f;
+        gs.wobbleAngle = 0.3f;
+        gs.wobbleFrequency = 0.6f;
+    }
+}
 }  // namespace
 
 const char* scenarioName(ScenarioId id) {
@@ -126,9 +219,12 @@ SimConfig makeScenario(ScenarioId id, int n) {
             cfg.conserveScalarMass = true;
             auto& gs = cfg.gaussian;
             gs.enabled        = true;
+            // Posuda je napunjena do 4/5 (waterLevel 0.8, iznad je zrak): kap se ubaci tik ispod povrsine, sa brzinom
+            // prema dolje, kao da je upravo pala u vodu.
+            cfg.waterLevel = 0.80;
             gs.cx = 0.52;
             gs.cy = 0.49;
-            gs.cz = 0.85;
+            gs.cz = 0.74;
             gs.sigma          = 0.05f;
             gs.smokeRate      = 10.0f;
             gs.inflowSpeed    = -0.6f;
@@ -139,7 +235,7 @@ SimConfig makeScenario(ScenarioId id, int n) {
             break;
         }
                            // S6: dvije ploce sa suprotnim prolazima (lijevo na z=0.35, desno na z=0.65): dim cik-cak.
-                   // baffles.obj je vec u koordinatama simulacije, pa je size 1.0 i centar 0.5.
+                   // baffles.stl je vec u koordinatama simulacije, pa je size 1.0 i centar 0.5.
         case ScenarioId::S6: {
             cfg.vizOnly = true;
             cfg.rho = kRhoAir;
@@ -147,7 +243,7 @@ SimConfig makeScenario(ScenarioId id, int n) {
             cfg.hasSource = true;
             cfg.source = smokeSource;
             cfg.hasMesh = true;
-            cfg.mesh.path = "models/baffles.obj";
+            cfg.mesh.path = "models/baffles.stl";   // ranije .obj, koji nije bio u repou
             cfg.mesh.cx = 0.5;
             cfg.mesh.cy = 0.5;
             cfg.mesh.cz = 0.5;
@@ -173,80 +269,9 @@ SimConfig makeScenario(ScenarioId id, int n) {
             break;
         }
 
-                           // S7: kamp, normalna temperatura
-        case ScenarioId::S7: {
-            cfg.vizOnly = true;
-            cfg.rho = kRhoAir;
-            cfg.useTemperature = true;
-            cfg.alpha = 0.3f;
-            cfg.beta = 3.0f;
-            cfg.coolingK = 1.5f;
-            cfg.hasSource = true;
-            cfg.source = Sphere{ 0.5, 0.5, 0.12, 0.06 };   // logor; pomjeri sa --set cx/cy/cz
-            cfg.hasMesh = true;
-            cfg.mesh.path = "models/camp.obj";
-            cfg.mesh.cx = 0.5;
-            cfg.mesh.cy = 0.5;
-            cfg.mesh.cz = 0.5;
-            cfg.mesh.size = 0.95;
-            cfg.steps = 1000;
-            cfg.exportEvery = 5;
-            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
-            cfg.scalarAdvection = AdvectionScheme::MacCormack;
-            cfg.vorticityEps = 8.0f;
-            cfg.conserveScalarMass = true;
-            auto& gs = cfg.gaussian;
-            gs.enabled = true;
-            gs.cx = cfg.source.cx + 0.02;
-            gs.cy = cfg.source.cy - 0.01;
-            gs.cz = cfg.source.cz;
-            gs.sigma = 0.03f;
-            gs.smokeRate = 10.0f;
-            gs.thetaRate = 10.0f;
-            gs.inflowSpeed = 0.3f;
-            gs.noiseAmplitude = 0.2f;
-            gs.pulseAmplitude = 0.6f;
-            gs.pulseFrequency = 1.0f;
-            break;
-        }
-
-                           // S8: isti kamp, ali slabiji termalni uzgon, tezi dim i jace hladjenje:
-                           // dim ostaje nize i sporije se die.
-        case ScenarioId::S8: {
-            cfg.vizOnly = true;
-            cfg.rho = kRhoAir;
-            cfg.useTemperature = true;
-            cfg.alpha = 0.5f;
-            cfg.beta = 1.5f;
-            cfg.coolingK = 3.0f;
-            cfg.hasSource = true;
-            cfg.source = Sphere{ 0.5, 0.5, 0.12, 0.06 };
-            cfg.hasMesh = true;
-            cfg.mesh.path = "models/camp.obj";
-            cfg.mesh.cx = 0.5;
-            cfg.mesh.cy = 0.5;
-            cfg.mesh.cz = 0.5;
-            cfg.mesh.size = 0.95;
-            cfg.steps = 1000;
-            cfg.exportEvery = 5;
-            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
-            cfg.scalarAdvection = AdvectionScheme::MacCormack;
-            cfg.vorticityEps = 8.0f;
-            cfg.conserveScalarMass = true;
-            auto& gs = cfg.gaussian;
-            gs.enabled = true;
-            gs.cx = cfg.source.cx + 0.02;
-            gs.cy = cfg.source.cy - 0.01;
-            gs.cz = cfg.source.cz;
-            gs.sigma = 0.03f;
-            gs.smokeRate = 10.0f;
-            gs.thetaRate = 10.0f;
-            gs.inflowSpeed = 0.3f;
-            gs.noiseAmplitude = 0.2f;
-            gs.pulseAmplitude = 0.6f;
-            gs.pulseFrequency = 1.0f;
-            break;
-        }
+        // S7 i S8: logorska vatra na otvorenom (models/logorska_vatra), vidi setupCamp() gore.
+        case ScenarioId::S7: setupCamp(cfg, false); break;   // vatra gori: plamen, topao dim se dize i vjetar ga nosi
+        case ScenarioId::S8: setupCamp(cfg, true); break;    // vatra tinja: gust, tezak dim se vuce po tlu
 
         // S9: hodnik i soba (models/soba, tools/prepare_room.py). Kanta sa dimom je na kraju hodnika,
         // iza zadnjeg zida sobe; topao dim se digne do plafona hodnika, tece ispod plafona prema vratima,
@@ -540,7 +565,7 @@ void applyVizSettings(SimConfig& cfg) {
     cfg.vorticityEps = 8.0f;
     cfg.conserveScalarMass = true;
 
-    if (cfg.hasSource && cfg.id != ScenarioId::S4) {
+    if (cfg.hasSource) {
         auto& gs = cfg.gaussian;
         gs.enabled = true;
         gs.cx = cfg.source.cx + 0.02;   // malo van ose, da dim ne ostane savrseno simetrican
@@ -553,6 +578,14 @@ void applyVizSettings(SimConfig& cfg) {
         gs.noiseAmplitude = 0.2f;
         gs.pulseAmplitude = 0.6f;
         gs.pulseFrequency = 1.0f;
+    }
+    // S4 za prikaz: posuda napunjena do 4/5 (iznad je zrak), izvor boje tik ispod povrsine, brzina prema dolje:
+    // boja ulazi u vodu i tone u naletima (zrcalno S1 uz --viz). Specifikacija (puna posuda, izvor na z = 0.85) vazi
+    // i dalje za mjerenja i test T5, koji ne koriste --viz.
+    if (cfg.id == ScenarioId::S4) {
+        cfg.waterLevel = 0.80;
+        cfg.gaussian.cz = 0.74;
+        cfg.gaussian.inflowSpeed = -0.3f;
     }
     // coolingK = 2.5 1/s je vrijednost podesena za izgled S3; specifikacija (4.3) trazi 0.5 1/s.
     if (cfg.id == ScenarioId::S3) cfg.coolingK = 2.5f;
@@ -594,7 +627,7 @@ bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& v
         {"inflowSpeed", &gs.inflowSpeed, nullptr}, {"noise", &gs.noiseAmplitude, nullptr},
         {"pulseAmplitude", &gs.pulseAmplitude, nullptr}, {"pulseFrequency", &gs.pulseFrequency, nullptr},
         {"activeUntil", &gs.activeUntil, nullptr},
-        {"cx", nullptr, &gs.cx}, {"cy", nullptr, &gs.cy}, {"cz", nullptr, &gs.cz},
+        {"cx", nullptr, &gs.cx}, {"cy", nullptr, &gs.cy}, {"cz", nullptr, &gs.cz}, {"waterLevel", nullptr, &cfg.waterLevel},
         {"inflowU", &gs.inflowU, nullptr}, {"inflowV", &gs.inflowV, nullptr},
         {"rampTime", &gs.rampTime, nullptr}, {"smokeDecay", &cfg.smokeDecay, nullptr},
         {"jetLength", &gs.jetLength, nullptr}, {"jetSpread", &gs.jetSpread, nullptr},
@@ -602,6 +635,8 @@ bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& v
         {"wobbleAngle", &gs.wobbleAngle, nullptr}, {"wobbleFrequency", &gs.wobbleFrequency, nullptr},
         {"tunnelSpeed", &cfg.tunnel.speed, nullptr}, {"dyeSpacing", &cfg.tunnel.dyeSpacing, nullptr},
         {"dyeWidth", &cfg.tunnel.dyeWidth, nullptr},
+        {"windGust", &cfg.tunnel.gustAmplitude, nullptr}, {"windGustFrequency", &cfg.tunnel.gustFrequency, nullptr},
+        {"windProfileHeight", &cfg.tunnel.profileHeight, nullptr}, {"windProfileExponent", &cfg.tunnel.profileExponent, nullptr},
         {"mouthSpeed", &cfg.animation.mouthSpeed, nullptr}, {"openStart", &cfg.animation.openStart, nullptr},
         {"openFull", &cfg.animation.openFull, nullptr}, {"burstGain", &cfg.animation.burstGain, nullptr},
         {"burstSmoke", &cfg.animation.burstSmoke, nullptr},

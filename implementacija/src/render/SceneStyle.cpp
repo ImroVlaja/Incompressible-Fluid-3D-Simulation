@@ -10,6 +10,19 @@ const std::vector<OpacityPoint> kSmokeOpacity = {{0.0, 0.0}, {0.03, 0.0}, {0.10,
 const std::vector<ColorPoint> kFireColors = {
     {0.0, 0.62, 0.10, 0.03}, {0.2, 0.90, 0.28, 0.05}, {0.5, 1.0, 0.55, 0.12}, {1.0, 1.0, 0.86, 0.48}};
 const std::vector<OpacityPoint> kFireOpacity = {{0.0, 0.0}, {0.03, 0.0}, {0.10, 0.04}, {0.30, 0.15}, {0.60, 0.35}, {1.0, 0.65}};
+// viz/render_scenario.py: S1-S4 bijeli dim (STYLES["smoke"]), S4/S5 indigo tinta (STYLES["ink"]); providnost 0 ispod
+// c = 0.02 (OPACITY_START), pa linearno do 0.7 (OPACITY_MAX)
+const std::vector<ColorPoint> kWhiteSmokeColors = {{0.0, 0.80, 0.80, 0.82}, {1.0, 1.0, 1.0, 1.0}};
+// S4: crvena boja, S5: indigo tinta; na tamnoj pozadini i kroz plavkastu vodu svjetlije nijanse nego u ParaView skripti
+const std::vector<ColorPoint> kRedDyeColors = {{0.0, 0.95, 0.30, 0.35}, {1.0, 0.75, 0.05, 0.18}};
+const std::vector<ColorPoint> kInkColors = {{0.0, 0.42, 0.40, 1.00}, {1.0, 0.25, 0.22, 0.85}};
+const std::vector<OpacityPoint> kRampOpacity = {{0.0, 0.0}, {0.02, 0.0}, {1.0, 0.70}};
+// boja je razrijedjena (c u prstenu ~0.1-0.3): gusca rampa, da se rijedak sloj vidi
+const std::vector<OpacityPoint> kInkOpacity = {{0.0, 0.0}, {0.01, 0.0}, {0.08, 0.35}, {0.30, 0.75}, {1.0, 0.95}};
+// S9 soba: viz/render_room.py (bijel dim, providnost raste sa c)
+const std::vector<ColorPoint> kRoomSmokeColors = {{0.0, 0.86, 0.87, 0.89}, {0.3, 0.96, 0.96, 0.97}, {1.0, 1.0, 1.0, 1.0}};
+const std::vector<OpacityPoint> kRoomSmokeOpacity = {
+    {0.0, 0.0}, {0.012, 0.0}, {0.05, 0.10}, {0.15, 0.30}, {0.35, 0.60}, {0.7, 0.85}, {1.0, 0.95}};
 const std::vector<ColorPoint> kFireSmokeColors = {{0.0, 0.58, 0.59, 0.63}, {0.3, 0.80, 0.81, 0.84}, {1.0, 0.95, 0.95, 0.96}};
 
 std::vector<OpacityPoint> scaled(const std::vector<OpacityPoint>& in, double density)
@@ -33,13 +46,51 @@ SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
     SceneStyle s;
     static const char* const kTitles[] = {
         "S0 - Test (miran fluid)", "S1 - Dim iz izvora", "S2 - Dim oko prepreke", "S3 - Topao dim",
-        "S4 - Uzgon bez izvora", "S5 - Kap tinte u vodi", "S6 - Dvije prepreke", "S7 - Logorska vatra",
-        "S8 - Logorska vatra (nizak dim)", "S9 - Hodnik i soba", "S10 - Zmaj izdise vatru", "S11 - Cajnik i para",
+        "S4 - Boja u vodi", "S5 - Kap tinte u vodi", "S6 - Dvije prepreke", "S7 - Logorska vatra",
+        "S8 - Logorska vatra tinja (nizak dim)", "S9 - Hodnik i soba", "S10 - Zmaj izdise vatru", "S11 - Cajnik i para",
         "S12 - Zmaj u pokretu", "S13 - Aerotunel (Karmanova staza)",
         "S14 - Crtanje dimom (D)"};
     const int idx = static_cast<int>(id);
     s.title = idx >= 0 && idx < static_cast<int>(sizeof kTitles / sizeof kTitles[0]) ? kTitles[idx] : "fluid_app";
+    std::vector<ColorPoint>   smokeColors = kSmokeColors;
+    std::vector<OpacityPoint> smokeOpacity = kSmokeOpacity;
+    double                    smokeAmbient = 0.45, smokeDiffuse = 0.7;
     switch (id) {
+        case ScenarioId::S1:
+        case ScenarioId::S2:
+        case ScenarioId::S3:
+            // Scenariji iz specifikacije: bijeli dim (viz/render_scenario.py) na pozadini kao kod ostalih scena (zmaj),
+            // tanak okvir kutije, kamera sprijeda i malo odozgo; S2: kugla kao siva povrs (FluidSolver pravi mrezu kugle).
+            s.key = "dim";
+            setCamera(s, 0.5, -2.1, 0.95, 0.5, 0.5, 0.48, 30.0);
+            s.showBox = true;
+            smokeColors = kWhiteSmokeColors;
+            smokeOpacity = kRampOpacity;
+            break;
+        case ScenarioId::S4:
+        case ScenarioId::S5:
+            // Boja u vodi (S4, crvena) i kap tinte (S5, indigo): posuda napunjena do 4/5 (SimConfig::waterLevel), voda
+            // prozirno plavkasta sa povrsinom i linijom nivoa; boja ulazi u vodu tik ispod povrsine i tone.
+            s.key = "voda";
+            setCamera(s, 0.5, -2.1, 0.95, 0.5, 0.5, 0.48, 30.0);
+            s.showBox = true;
+            s.waterLevel = 0.80;
+            smokeColors = id == ScenarioId::S4 ? kRedDyeColors : kInkColors;
+            smokeOpacity = kInkOpacity;
+            smokeAmbient = 0.15;
+            smokeDiffuse = 0.45;
+            break;
+        case ScenarioId::S9:
+            // Hodnik i soba: obojena soba sa teksturama (models/soba/visual, kao viz/render_room.py), bez plafona, pogled
+            // odozgo; dim bijel i gusci kao u skripti. Pod sobe zamjenjuje mrezu poda.
+            s.key = "soba";
+            s.roomDir = "soba/visual";
+            setCamera(s, 0.40, -1.05, 1.50, 0.57, 0.52, 0.06, 34.0);   // camera iz scene.json
+            s.showFloor = false;
+            smokeColors = kRoomSmokeColors;
+            smokeOpacity = kRoomSmokeOpacity;
+            smokeAmbient = 0.35;
+            break;
         case ScenarioId::S10:
             s.key = "zmaj";
             s.modelVtp = "zmaj_boja.vtp";
@@ -65,13 +116,40 @@ SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
             setCamera(s, 0.5, -1.75, 0.62, 0.5, 0.5, 0.45, 32.0);
             s.fire = fire;
             break;
+        case ScenarioId::S7:
+        case ScenarioId::S8:
+            // Logorska vatra (models/logorska_vatra, tools/prepare_logorska_vatra.py): teksturisan model sa zarom i
+            // sumskim tlom, kao animirani zmaj. Noc: tamna pozadina, mjesecina i svjetlo vatre. Vatra je lijevo, vjetar
+            // nosi dim udesno; S8 (tinja) ima nizak dim, pa kamera gleda nize. Isto kao "kamp" u
+            // viz/render_zmaj_cajnik.py.
+            s.key = id == ScenarioId::S7 ? "kamp" : "kamp_tinja";
+            s.animatedDir = "logorska_vatra";
+            if (id == ScenarioId::S7) setCamera(s, 0.86, -1.05, 0.62, 0.52, 0.50, 0.30, 40.0);
+            else setCamera(s, 0.42, -1.00, 0.46, 0.58, 0.50, 0.12, 42.0);
+            // S8 tinja: bez plamena (u jezgru izvora je c = 1, pa bi theta / c pokazivao plamen kojeg nema); zar je u
+            // teksturi drva, a svjetlo vatre je slabo i mirno.
+            s.fire = fire && id == ScenarioId::S7;
+            s.fadeOutletX = id == ScenarioId::S7 ? 0.88 : 0.78;   // S8: gust nizak dim do zida, siri prelaz
+            s.night = true;
+            s.fireLight = fire;
+            s.fireLightLevel = id == ScenarioId::S7 ? -1.0 : 0.30;
+            s.fireLightPos[0] = 0.371;
+            s.fireLightPos[1] = 0.471;
+            s.fireLightPos[2] = id == ScenarioId::S7 ? 0.11 : 0.035;   // S8: nisko, u zaru (ne usred gustog dima)
+            s.modelAmbient = 0.32;
+            s.solidBackground = true;
+            s.showFloor = false;
+            s.background[0] = 0.003;   // jednobojno nebo (Viewer: night), iste tame kao daleko tlo
+            s.background[1] = 0.004;
+            s.background[2] = 0.006;
+            break;
         case ScenarioId::S11:
             s.key = "cajnik";
             s.modelVtp = "cajnik_boja.vtp";
             setCamera(s, 1.15, -1.60, 0.78, 0.42, 0.50, 0.42, 30.0);
             break;
         default:
-            // Faza 3: soba (render_room.py) i S1-S3 (render_scenario.py). Do tada: dim i siva prepreka.
+            // S6: dim i siva prepreka (pregrade).
             s.key = "opsta";
             setCamera(s, 2.0, -1.6, 1.0, 0.5, 0.5, 0.45, 30.0);
             break;
@@ -80,7 +158,7 @@ SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
         s.layers.push_back({"dim", kFireSmokeColors, scaled(kSmokeOpacity, density), shade});
         s.layers.push_back({"vatra", kFireColors, scaled(kFireOpacity, density), false});
     } else {
-        s.layers.push_back({"c", kSmokeColors, scaled(kSmokeOpacity, density), shade});
+        s.layers.push_back({"c", smokeColors, scaled(smokeOpacity, density), shade, smokeAmbient, smokeDiffuse});
     }
     return s;
 }

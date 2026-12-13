@@ -13,7 +13,9 @@
 #include "MeshVoxelizer.h"
 #include "ModelAnimation.h"
 #include "Probe.h"
+#include <filesystem>
 #include "render/AnimatedMesh.h"
+#include "render/RoomScene.h"
 #include "render/MovieWriter.h"
 #include "SimConfig.h"
 
@@ -723,6 +725,199 @@ TEST(S13WindTunnel, InflowEqualsOutflowAndMassIsConserved) {
     const Vec3 wake = s.velocityAt({ 0.36f, 0.5f, 0.5f });
     const Vec3 side = s.velocityAt({ 0.36f, 0.15f, 0.5f });
     EXPECT_LT(wake.x, 0.6f * side.x);
+}
+
+// ---- S2: kugla ima mrezu za prikaz (fluid_app, obstacle.stl), a maska se i dalje racuna iz kugle ----
+
+TEST(S2Obstacle, DisplayMeshMatchesSphereAndMaskIsUnchanged) {
+    const SimConfig cfg = makeScenario(ScenarioId::S2, 32);
+    ASSERT_TRUE(cfg.hasObstacle);
+    ASSERT_FALSE(cfg.hasMesh);
+    FluidSolver s(cfg);
+    const TriMesh& m = s.obstacleMesh();
+    ASSERT_FALSE(m.empty());
+    EXPECT_EQ(m.openEdgeCount(), 0u);
+    const MeshBounds b = m.bounds();
+    const Sphere& o = cfg.obstacle;
+    EXPECT_NEAR(b.lo.x, o.cx - o.r, 1e-6);
+    EXPECT_NEAR(b.hi.z, o.cz + o.r, 1e-6);
+    // maska: celija je cvrsta tacno kad joj je centar u kugli (spec. 2.9), kao i prije mreze za prikaz
+    const Grid3D& g = s.grid();
+    const int     n = g.n();
+    const double  h = g.h();
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+                ASSERT_EQ(g.isSolid(i, j, k), o.contains((i + 0.5) * h, (j + 0.5) * h, (k + 0.5) * h))
+                    << i << " " << j << " " << k;
+}
+
+// ---- S9: obojena soba (models/soba/visual/scene.json) i S4/S5: voda do nivoa ----
+
+TEST(S9Room, SceneJsonListsTexturedPartsThatExist) {
+    const std::string dir = std::string(FLUID_SOURCE_DIR) + "/models/soba/visual";
+    const std::vector<RoomPart> parts = loadRoomScene(dir);
+    EXPECT_GE(parts.size(), 40u);
+    int textured = 0, translucent = 0;
+    for (const RoomPart& p : parts) {
+        EXPECT_TRUE(std::filesystem::exists(dir + "/" + p.file)) << p.file;
+        if (!p.texture.empty()) {
+            ++textured;
+            EXPECT_TRUE(std::filesystem::exists(dir + "/" + p.texture)) << p.texture;
+        }
+        if (p.opacity < 1.0) ++translucent;
+        for (double c : p.color) { EXPECT_GE(c, 0.0); EXPECT_LE(c, 1.0); }
+    }
+    EXPECT_GT(textured, 0);
+    EXPECT_EQ(parts.front().file, "Object_10.vtp");
+    EXPECT_EQ(parts.front().texture, "tex_00.jpg");
+}
+
+// S4 uz --viz i S5: posuda do 4/5, iznad je poklopac (cvrste celije); izvor je u vodi tik ispod povrsine. Bez --viz je
+// S4 kao u specifikaciji (puna posuda, test T5).
+TEST(WaterLevel, LidAboveSurfaceAndSourceInWater) {
+    for (ScenarioId id : {ScenarioId::S4, ScenarioId::S5}) {
+        SimConfig cfg = makeScenario(id, 32);
+        if (id == ScenarioId::S4) {
+            EXPECT_EQ(cfg.waterLevel, 0.0);              // specifikacija: puna posuda
+            applyVizSettings(cfg);
+        }
+        ASSERT_NEAR(cfg.waterLevel, 0.80, 1e-12) << scenarioName(id);
+        FluidSolver   s(cfg);
+        const Grid3D& g = s.grid();
+        const int     n = g.n();
+        for (int k = 0; k < n; ++k) {
+            const bool air = (k + 0.5) / n > cfg.waterLevel;
+            EXPECT_EQ(g.isSolid(n / 2, n / 2, k), air) << scenarioName(id) << " k = " << k;
+        }
+        EXPECT_GT(s.sourceCellCount(), 10u) << scenarioName(id);
+        EXPECT_LT(cfg.gaussian.cz, cfg.waterLevel);
+        EXPECT_GT(cfg.gaussian.cz, cfg.waterLevel - 0.1);
+        EXPECT_LT(cfg.gaussian.inflowSpeed, 0.0f);      // boja krece prema dolje
+        for (int i = 0; i < 40; ++i) s.step();
+        EXPECT_TRUE(s.computeDiagnostics().ok()) << scenarioName(id);
+    }
+}
+
+// ---- S7, S8: logorska vatra u kampu (vjetar kroz zidove x) ----
+
+// Model logorske vatre (models/logorska_vatra/kolizija.stl) lezi na podu i stane u kutiju, izvor je u slobodnom prostoru
+// u procjepu izmedju panjeva (drva su odmah pored), a S13 ostaje bez naleta i profila vjetra.
+TEST(S7S8Camp, ModelOnFloorAndFireSourceOnTheLogs) {
+    for (ScenarioId id : {ScenarioId::S7, ScenarioId::S8}) {
+        SimConfig cfg = makeScenario(id, 64);
+        EXPECT_TRUE(cfg.vizOnly);
+        ASSERT_TRUE(cfg.hasMesh);
+        EXPECT_TRUE(cfg.mesh.placed);                    // kolizija je vec u koordinatama simulacije
+        EXPECT_TRUE(cfg.tunnel.enabled);
+        EXPECT_EQ(cfg.tunnel.dyeSpacing, 0.0f);          // bez pruga boje iz S13
+        EXPECT_GT(cfg.tunnel.profileHeight, 0.0f);
+        EXPECT_FALSE(cfg.conserveScalarMass);            // dim izlazi kroz zid x = 1
+        cfg.mesh.path = std::string(FLUID_SOURCE_DIR) + "/" + cfg.mesh.path;
+        FluidSolver   s(cfg);
+        const Grid3D& g = s.grid();
+        auto solid = [&](double x, double y, double z) {
+            return g.isSolid(static_cast<int>(x * g.n()), static_cast<int>(y * g.n()), static_cast<int>(z * g.n()));
+        };
+        const auto& gs = cfg.gaussian;
+        EXPECT_GT(s.sourceCellCount(), 10u) << scenarioName(id);
+        EXPECT_FALSE(solid(gs.cx, gs.cy, gs.cz)) << scenarioName(id);
+        bool logsNear = false;                           // izvor je u procjepu: drva su najvise 4 cm daleko
+        for (double dx = -0.04; dx <= 0.04; dx += 0.01)
+            for (double dy = -0.04; dy <= 0.04; dy += 0.01)
+                for (double dz = -0.03; dz <= 0.01; dz += 0.01)
+                    logsNear = logsNear || solid(gs.cx + dx, gs.cy + dy, std::max(0.0, gs.cz + dz));
+        EXPECT_TRUE(logsNear) << scenarioName(id);
+        EXPECT_LT(gs.cz, 0.08) << scenarioName(id);
+        EXPECT_NEAR(gs.cx, 0.371, 0.01);                 // vatra je lijevo, uz vjetar
+        const MeshBounds b = s.obstacleMesh().bounds();
+        EXPECT_GE(b.lo.z, 0.0) << scenarioName(id);           // kamenje lezi na podu, ne ispod njega
+        EXPECT_LT(b.lo.z, 0.002) << scenarioName(id);
+        EXPECT_GE(std::min(b.lo.x, b.lo.y), 0.0) << scenarioName(id);
+        EXPECT_LE(std::max({b.hi.x, b.hi.y, b.hi.z}), 1.0) << scenarioName(id);
+        EXPECT_NEAR(b.hi.x - b.lo.x, 0.5, 0.01);         // krug kamenja precnika 0.5 m
+        for (int i = 0; i < 20; ++i) s.step();
+        EXPECT_TRUE(s.computeDiagnostics().ok()) << scenarioName(id);
+    }
+    const SimConfig tunnel = makeScenario(ScenarioId::S13, 32);
+    EXPECT_EQ(tunnel.tunnel.gustAmplitude, 0.0f);
+    EXPECT_EQ(tunnel.tunnel.profileHeight, 0.0f);
+}
+
+// Prikaz logorske vatre (models/logorska_vatra/prikaz.bin, tools/prepare_logorska_vatra.py) se ucita istim citacem kao
+// animirani zmaj: jedan uzorak, dva materijala (vatra, tlo) sa teksturama, model vatre lezi na kolizionoj mrezi.
+TEST(S7S8Camp, TexturedModelLoads) {
+    const AnimatedMesh m = loadAnimatedMesh(std::string(FLUID_SOURCE_DIR) + "/models/logorska_vatra");
+    ASSERT_EQ(m.frames.size(), 1u);
+    ASSERT_EQ(m.textures.size(), 2u);
+    for (const std::string& t : m.textures) EXPECT_FALSE(t.empty()) << "tekstura ne postoji";
+    std::vector<float> p;
+    m.positionsAt(3.0, p);                               // staticki model: isti polozaj u svakom trenutku
+    ASSERT_EQ(p.size(), 3u * m.pointCount);
+    float zmax = -1.0f;
+    for (std::size_t i = 0; i < m.pointCount; ++i)
+        if (m.triMaterial.size() && p[3 * i + 2] > zmax) zmax = p[3 * i + 2];
+    EXPECT_GT(zmax, 0.10f);                              // grancice vatre sezu do ~0.14 m
+    EXPECT_LT(zmax, 0.20f);
+}
+
+// Vjetar u kampu: pri tlu skoro mirno, iznad drveca puna brzina; ulaz = izlaz i kroz svaku ravan x = const isti tok.
+TEST(S7S8Camp, WindProfileAndFluxBalance) {
+    SimConfig cfg = makeScenario(ScenarioId::S7, 32);
+    cfg.mesh.path = std::string(FLUID_SOURCE_DIR) + "/" + cfg.mesh.path;
+    cfg.tunnel.gustAmplitude = 0.0f;   // stalna brzina, da se porede tacne vrijednosti
+    cfg.hasSource = false;
+    cfg.gaussian.enabled = false;
+    FluidSolver s(cfg);
+    const int rampSteps = static_cast<int>(std::lround(cfg.tunnel.rampTime / cfg.dt));
+    for (int i = 0; i < rampSteps + 5; ++i) s.step();
+    EXPECT_FLOAT_EQ(s.tunnelSpeed(), cfg.tunnel.speed);
+    const Grid3D& g = s.grid();
+    const int     n = g.n();
+    const double  h = g.h();
+    const int     j = n / 8;           // uz zid y, izvan kruga tla: ulaz nije zaklonjen
+    float prev = -1.0f;
+    for (int k = 0; k < n; ++k) {
+        const double z = (k + 0.5) * h;
+        const float  u = g.u[g.idxU(0, j, k)];
+        if (z < cfg.tunnel.profileBase) EXPECT_EQ(u, 0.0f) << "k = " << k;
+        if (z > cfg.tunnel.profileBase + cfg.tunnel.profileHeight) EXPECT_FLOAT_EQ(u, cfg.tunnel.speed) << "k = " << k;
+        EXPECT_GE(u, prev) << "k = " << k;   // brzina ne opada s visinom
+        prev = u;
+    }
+    auto flux = [&](int i) {
+        double f = 0.0;
+        for (int k = 0; k < n; ++k)
+            for (int jj = 0; jj < n; ++jj) {
+                const std::size_t f0 = g.idxU(i, jj, k);
+                const double a = (i == 0 || i == n) ? (g.u[f0] != 0.0f ? 1.0 : 0.0) : g.au[f0];
+                f += a * g.u[f0] * h * h;
+            }
+        return f;
+    };
+    EXPECT_GT(flux(0), 0.0);
+    EXPECT_NEAR(flux(n), flux(0), 1e-5);
+    for (int i : { n / 4, n / 2, 3 * n / 4 }) EXPECT_NEAR(flux(i), flux(0), 0.03 * flux(0)) << "ravan i = " << i;
+    EXPECT_TRUE(s.computeDiagnostics().ok());
+}
+
+// Naleti vjetra mijenjaju brzinu ulaza u vremenu, ali ona nikad nije negativna.
+TEST(S7S8Camp, WindGustsVaryButStayPositive) {
+    SimConfig cfg = makeScenario(ScenarioId::S7, 16);
+    cfg.hasMesh = false;
+    cfg.hasSource = false;
+    cfg.gaussian.enabled = false;
+    cfg.tunnel.rampTime = 0.0f;
+    FluidSolver s(cfg);
+    float lo = 1e9f, hi = -1e9f;
+    for (int i = 0; i < 1200; ++i) {   // 6 s, vise od jedne periode osnovne frekvencije
+        s.step();
+        lo = std::min(lo, s.tunnelSpeed());
+        hi = std::max(hi, s.tunnelSpeed());
+    }
+    EXPECT_GE(lo, 0.0f);
+    EXPECT_LT(lo, 0.8f * cfg.tunnel.speed);
+    EXPECT_GT(hi, 1.2f * cfg.tunnel.speed);
 }
 
 // ---- S14: crtanje dimom (UserSource) ----

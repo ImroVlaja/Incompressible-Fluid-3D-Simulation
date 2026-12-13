@@ -27,6 +27,16 @@ FluidSolver::FluidSolver(const SimConfig& cfg) : cfg_(cfg), grid_(cfg.n) {
             if (anim_.mouth[static_cast<std::size_t>(s)].open >= half) { burstStart_ = s * anim_.sampleDt; break; }
     } else if (cfg_.hasMesh) {
         mesh_ = buildPlacedMesh(cfg_.mesh);   // baca izuzetak ako mreza nije valjana
+    } else if (cfg_.hasObstacle) {
+        // Kugla (S2): maska celija se i dalje racuna iz kugle (spec. 2.9, buildObstacleMask); mreza sluzi samo za
+        // prikaz (fluid_app) i za obstacle.stl uz izvoz, da se prepreka vidi i u skriptama i u --play.
+        MeshObstacle sphere;
+        sphere.path = "builtin:sphere";
+        sphere.cx = cfg_.obstacle.cx;
+        sphere.cy = cfg_.obstacle.cy;
+        sphere.cz = cfg_.obstacle.cz;
+        sphere.size = 2.0 * cfg_.obstacle.r;
+        mesh_ = buildPlacedMesh(sphere);
     }
     div_.assign(grid_.cellCount(), 0.0f);
     pNew_.assign(grid_.cellCount(), 0.0f);
@@ -126,6 +136,15 @@ void FluidSolver::buildObstacleMask() {
                 for (int i = 0; i < n; ++i)
                     if (cfg_.obstacle.contains((i + 0.5) * h, (j + 0.5) * h, (k + 0.5) * h))
                         grid_.setSolid(i, j, k, true);
+    }
+    if (cfg_.waterLevel > 0.0) {
+        // Posuda do waterLevel (S4 uz --viz, S5): celije iznad povrsine vode su zrak, za rjesavac cvrste (poklopac).
+        const int    n = grid_.n();
+        const double h = 1.0 / n;
+        for (int k = 0; k < n; ++k)
+            if ((k + 0.5) * h > cfg_.waterLevel)
+                for (int j = 0; j < n; ++j)
+                    for (int i = 0; i < n; ++i) grid_.setSolid(i, j, k, true);
     }
     grid_.fractionsFromMask();
     buildInvDiag();

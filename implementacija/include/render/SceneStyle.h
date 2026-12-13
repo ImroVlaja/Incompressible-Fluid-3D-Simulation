@@ -16,10 +16,12 @@ struct VolumeLayerStyle {
     std::vector<ColorPoint>   colors;
     std::vector<OpacityPoint> opacity;
     bool                      shade = true;
+    double                    ambient = 0.45;   // osvjetljenje volumena (obojena tinta: manje, da ne izblijedi u bijelo)
+    double                    diffuse = 0.7;
 };
 
 struct SceneStyle {
-    std::string key;            // "zmaj", "cajnik", "opsta"
+    std::string key;            // "zmaj", "cajnik", "kamp", "opsta" ...
     std::string title;          // naslov u prozoru i na slici (ASCII: ugradjeni font VTK-a)
     std::string modelVtp;       // obojeni model u models/ (prazno: siva mreza prepreke)
     // Animirani model (S12): folder u models/ sa prikaz.bin (tools/prepare_fatalis.py). Kad postoji, crta se on
@@ -31,6 +33,30 @@ struct SceneStyle {
     double camFocal[3] = {0.5, 0.5, 0.45};
     double viewAngle = 30.0;
     double background[3] = {0.05, 0.06, 0.10};
+    // Dim izlazi kroz zid x = 1 (vjetar u S7, S8): od x = fadeOutletX do zida se postepeno prozire (samo prikaz),
+    // da se ne vidi ravna ivica gdje dim nestaje. 0 = iskljuceno.
+    double fadeOutletX = 0.0;
+    // Pozadina, okvir i pod. S1-S4: bijeli dim na crnoj pozadini sa okvirom kutije; S4, S5: indigo tinta na bijeloj
+    // pozadini (kao viz/render_scenario.py); S7, S8: jednobojna noc bez mreze poda.
+    bool   solidBackground = false;   // jednobojna pozadina (background) umjesto gradijenta
+    bool   lightBackground = false;   // svijetla pozadina: tamni tekst HUD-a
+    bool   showBox = false;           // okvir kutije od pocetka (B ga i dalje pali/gasi)
+    bool   showFloor = true;          // mreza poda (P)
+    double boxColor[3] = {0.55, 0.62, 0.80};
+    double boxOpacity = 0.45;
+    // Voda do nivoa (S4, S5): prozirna voda od dna do waterLevel, povrsina i linija nivoa na zidovima. Mora biti isto kao
+    // SimConfig::waterLevel tih scenarija (0.8); 0 = bez vode.
+    double waterLevel = 0.0;
+    // Obojena soba (S9): folder u models/ sa scene.json i dijelovima sobe (tools/prepare_room.py, kao viz/render_room.py);
+    // crta se umjesto sive kolizione mreze.
+    std::string roomDir;
+    // Nocna scena oko vatre (S7, S8): model sa tlom iz animatedDir (bez mreze poda), slaba plavkasta mjesecina i
+    // tackasto narandzasto svjetlo u vatri cija jacina prati kolicinu vatre u frameu (treperi sa plamenom).
+    bool   night = false;
+    bool   fireLight = false;
+    double fireLightPos[3] = {0.5, 0.5, 0.1};
+    double fireLightLevel = -1.0;  // < 0: jacina prati vatru u frameu; inace stalna jacina (S8: zar bez plamena)
+    double modelAmbient = 0.55;   // ambijent teksturisanog modela (zmaj 0.55; noc manje, da svjetlo vatre dodje do izrazaja)
 };
 
 // Parametri vatre (FIRE_START, FIRE_FULL, FIRE_RATIO u skripti): udio vatre f = smoothstep(start, full, age),

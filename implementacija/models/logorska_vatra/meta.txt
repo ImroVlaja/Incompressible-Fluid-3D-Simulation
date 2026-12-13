@@ -1,0 +1,9 @@
+model Camp fire (Joe, Sketchfab, CC-BY-4.0)
+uzoraka 1
+uzorak_dt 1.0
+scale 0.00269283
+offset 0.3 0.5 0.0
+sredina_vatre 0.37137 0.47129
+vrh_drva 0.06350
+precnik_kruga 0.5
+tlo_r 0.8

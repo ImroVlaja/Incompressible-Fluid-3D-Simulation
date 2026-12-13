@@ -57,6 +57,17 @@ struct WindTunnel {
     float dyeSpacing = 0.0625f;  // [m]
     float dyeWidth = 0.016f;     // [m]
     float dyeHalfDepth = 0.12f;  // [m]
+    // Naleti vjetra (S7, S8): U(t) se mnozi istom funkcijom kao naleti izvora (GaussianSource::gustAmplitude),
+    // max(0, 1 + A (0.55 sin(2 pi f t) + 0.30 sin(2 pi 2.13 f t + 1.7) + 0.15 sin(2 pi 4.37 f t + 4.1))).
+    // Ulaz i izlaz se mijenjaju zajedno, pa problem pritiska ostaje saglasan. 0 = stalna brzina (S13).
+    float gustAmplitude = 0.0f;  // relativno
+    float gustFrequency = 0.2f;  // [Hz]
+    // Profil vjetra po visini (S7, S8): U(z) = U * min(1, max(0, z - profileBase) / profileHeight)^profileExponent,
+    // kao prizemni sloj na otvorenom (pri tlu skoro mirno, iznad drveca puna brzina). Isti profil na ulazu i izlazu,
+    // pa je protok kroz oba zida isti. profileHeight = 0: ista brzina na svim visinama (S13).
+    float profileHeight = 0.0f;  // [m]
+    float profileBase = 0.0f;    // [m], visina tla
+    float profileExponent = 0.3f;
     // Sonda za frekvenciju odvajanja vrtloga (v u tacki iza prepreke), fluid_serial --probe.
     double probeX = 0.6, probeY = 0.5, probeZ = 0.5;
 };
@@ -169,6 +180,11 @@ struct SimConfig {
         unsigned seed = 1;
     } gaussian;
 
+    // Nivo vode (samo vizualizacija: S4 uz --viz / fluid_app, S5): posuda nije puna do vrha, nego do waterLevel [m];
+    // celije iznad su zrak i za rjesavac su cvrste (poklopac). Mirna povrsina vode se za ovo strujanje ponasa
+    // priblizno kao zid bez trenja, a slobodna povrsina (talasi) se ne simulira. 0 = posuda puna (specifikacija).
+    double waterLevel = 0.0;
+
     // Blijedjenje dima: c *= (1 - smokeDecay * dt) u svakom koraku (para isparava, dim se razrijedi
     // ispod vidljivosti). 0 = iskljuceno; ne vazi za scenarije iz specifikacije.
     float smokeDecay = 0.0f;       // [1/s]
@@ -185,7 +201,8 @@ void applyVizSettings(SimConfig& cfg);
 // thetaRate, inflowSpeed, inflowU, inflowV, noise, pulseAmplitude, pulseFrequency, activeUntil, cx, cy, cz,
 // rampTime, pulseInflow (0/1), jetLength, jetSpread, gustAmplitude, gustFrequency, wobbleAngle, wobbleFrequency,
 // smokeDecay, conserveMass (0/1), mouthSpeed, openStart, openFull, burstGain, burstSmoke, burstSpeed, burstTime (S12),
-// tunnelSpeed, dyeSpacing, dyeWidth (S13).
+// tunnelSpeed, dyeSpacing, dyeWidth (S13), windGust, windGustFrequency, windProfileHeight,
+// windProfileExponent (S7, S8), waterLevel (S4 uz --viz, S5).
 bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& value, std::string& error);
 
 // Prihvata "S0".."S14", "s1" ili "1"; baca std::invalid_argument.
