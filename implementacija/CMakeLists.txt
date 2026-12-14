@@ -18,6 +18,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(MSVC)
+    # AVX2 + FMA u Release buildu; u CMAKE_CXX_FLAGS_RELEASE da ga zabiljezi i CSV (kolona flagovi)
+    string(APPEND CMAKE_CXX_FLAGS_RELEASE " /arch:AVX2")
+endif()
+
 # Single-config generatori (Ninja, Makefile): podrazumijevano Release
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -96,7 +101,7 @@ endif()
 if(MSVC)
     # /utf-8: komentari sadrze nasa slova; /permissive-: strogi standard
     target_compile_options(fluid_core PUBLIC /W4 /permissive- /utf-8)
-    target_compile_options(fluid_core PRIVATE $<$<CONFIG:Release>:/arch:AVX2 /Qvec-report:2>)
+    #target_compile_options(fluid_core PRIVATE $<$<CONFIG:Release>:/arch:AVX2 /Qvec-report:2>)
 else()
     target_compile_options(fluid_core PUBLIC -Wall -Wextra -Wpedantic)
 endif()
