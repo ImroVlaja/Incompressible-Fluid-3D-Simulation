@@ -1,9 +1,10 @@
 # Build
 build/
+build-*/
 out/
 .vs/
 CMakeUserPresets.json
-
+vec_report.txt
 
 # Rezultati simulacije (folder ostaje u repou)
 output/*
