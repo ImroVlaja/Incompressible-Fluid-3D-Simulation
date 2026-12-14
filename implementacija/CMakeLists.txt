@@ -96,6 +96,7 @@ endif()
 if(MSVC)
     # /utf-8: komentari sadrze nasa slova; /permissive-: strogi standard
     target_compile_options(fluid_core PUBLIC /W4 /permissive- /utf-8)
+    target_compile_options(fluid_core PRIVATE $<$<CONFIG:Release>:/arch:AVX2 /Qvec-report:2>)
 else()
     target_compile_options(fluid_core PUBLIC -Wall -Wextra -Wpedantic)
 endif()

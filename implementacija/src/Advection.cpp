@@ -244,32 +244,70 @@ void FluidSolver::advectFieldT(const std::vector<float>& src, std::vector<float>
     // Faza 1, B1: svaka iteracija pise samo svoj idx, a polja koja cita (src, grid_.u/v/w) se ne mijenjaju do
     // zamjene bafera u advect(). schedule(runtime): static ili dynamic se bira sa --schedule (E5), jer preskakanje
     // praznih celija daje neravnomjeran posao po k-slojevima.
+    //
+    // SIMD: kad se preskakanje ne koristi (sva tri polja brzine i dim/temperatura kad je kutija vec dobrim dijelom
+    // puna), unutrasnja petlja po i ide kroz FLUID_SIMD u obliku bez grananja: uzorak se izracuna za svaku celiju, a
+    // `masked ? 0 : uzorak` je blend (celija u prepreci daje isti 0 kao prije; racun za nju je bezopasan, jer
+    // sampleT stezanjem drzi sve indekse unutar polja). Kad se preskakanje koristi, ostaje skalarna petlja:
+    // njen smisao je upravo da se prazne celije uopste ne racunaju, a SIMD traka koja ima bar jednu aktivnu
+    // celiju bi ionako racunala svih osam. Trilinearna interpolacija cita 8 susjeda sa proizvoljnih adresa
+    // (gather), pa je dobitak ovdje manji nego u pritisku; provjeriti izvjestajem vektorizatora.
     std::vector<float>& semiLagrangeOut = (scheme == AdvectionScheme::SemiLagrange) ? dst : hat_;
+    float* const        semiOut = semiLagrangeOut.data();
 #pragma omp parallel for schedule(runtime) if(omp_)
     for (int k = 0; k < nz; ++k)
-        for (int j = 0; j < ny; ++j)
-            for (int i = 0; i < nx; ++i) {
-                const std::size_t idx = index(i, j, k);
-                if (useSkip && !active_[idx]) { semiLagrangeOut[idx] = 0.0f; continue; }
-                semiLagrangeOut[idx] = masked(i, j, k) ? 0.0f : sample(src, trace(pos(i, j, k), dt));
+        for (int j = 0; j < ny; ++j) {
+            if (useSkip) {
+                for (int i = 0; i < nx; ++i) {
+                    const std::size_t idx = index(i, j, k);
+                    if (!active_[idx]) { semiOut[idx] = 0.0f; continue; }
+                    semiOut[idx] = masked(i, j, k) ? 0.0f : sample(src, trace(pos(i, j, k), dt));
+                }
             }
+            else {
+                FLUID_SIMD
+                    for (int i = 0; i < nx; ++i) {
+                        const std::size_t idx = index(i, j, k);
+                        const float       v = sample(src, trace(pos(i, j, k), dt));
+                        semiOut[idx] = masked(i, j, k) ? 0.0f : v;
+                    }
+            }
+        }
     if (scheme == AdvectionScheme::SemiLagrange) return;
 
     // MacCormack (B2). Cita hat_ iz petlje iznad (barijera na njenom kraju), a pise samo dst[idx];
     // lo, hi i p su lokalni u tijelu petlje, pa su po niti.
+    // SIMD: isto kao gore (vektorska putanja samo bez preskakanja, blend umjesto `continue`).
+    float* const dstP = dst.data();
 #pragma omp parallel for schedule(runtime) if(omp_)
     for (int k = 0; k < nz; ++k)
-        for (int j = 0; j < ny; ++j)
-            for (int i = 0; i < nx; ++i) {
-                const std::size_t idx = index(i, j, k);
-                if ((useSkip && !active_[idx]) || masked(i, j, k)) { dst[idx] = 0.0f; continue; }
-                const Vec3 p = pos(i, j, k);
-                float lo, hi;
-                (void)sample(src, trace(p, dt), &lo, &hi);
-                const float back = sample(hat_, trace(p, -dt));
-                const float val = hat_[idx] + 0.5f * (src[idx] - back);
-                dst[idx] = std::min(std::max(val, lo), hi);
+        for (int j = 0; j < ny; ++j) {
+            if (useSkip) {
+                for (int i = 0; i < nx; ++i) {
+                    const std::size_t idx = index(i, j, k);
+                    if (!active_[idx] || masked(i, j, k)) { dstP[idx] = 0.0f; continue; }
+                    const Vec3 p = pos(i, j, k);
+                    float lo, hi;
+                    (void)sample(src, trace(p, dt), &lo, &hi);
+                    const float back = sample(hat_, trace(p, -dt));
+                    const float val = hat_[idx] + 0.5f * (src[idx] - back);
+                    dstP[idx] = std::min(std::max(val, lo), hi);
+                }
             }
+            else {
+                FLUID_SIMD
+                    for (int i = 0; i < nx; ++i) {
+                        const std::size_t idx = index(i, j, k);
+                        const Vec3 p = pos(i, j, k);
+                        float lo, hi;
+                        (void)sample(src, trace(p, dt), &lo, &hi);
+                        const float back = sample(hat_, trace(p, -dt));
+                        const float val = hat_[idx] + 0.5f * (src[idx] - back);
+                        const float r = std::min(std::max(val, lo), hi);
+                        dstP[idx] = masked(i, j, k) ? 0.0f : r;
+                    }
+            }
+        }
 }
 
 void FluidSolver::advectField(const std::vector<float>& src, std::vector<float>& dst, Stagger where,
@@ -298,10 +336,19 @@ void FluidSolver::restoreTotal(const std::vector<float>& before, std::vector<flo
     if (sumAfter <= 0.0) return;
     const float scale = static_cast<float>(sumBefore / sumAfter);
     // B4: elementi su nezavisni; ravna petlja, pa schedule(static) (dynamic bi uz podjelu od 1 iteracije bio spor).
-    const int total = static_cast<int>(after.size());
-    float* out = after.data();
+    // SIMD: petlja je podijeljena po k-slojevima (n * n elemenata) da FLUID_SIMD stoji ispod `omp for`.
+    // Suma gore (sumSlices) se namjerno NE vektorizuje: SIMD bi promijenio redoslijed sabiranja u double-u.
+    const int   n = grid_.n();
+    const int   sliceLen = n * n;
+    float* const out = after.data();
 #pragma omp parallel for schedule(static) if(omp_)
-    for (int i = 0; i < total; ++i) out[i] = std::min(1.0f, out[i] * scale);
+    for (int k = 0; k < n; ++k) {
+        const int len = sliceLen;
+        const float factor = scale;
+        float* __restrict o = out + static_cast<std::size_t>(len) * k;
+        FLUID_SIMD
+            for (int i = 0; i < len; ++i) o[i] = std::min(1.0f, o[i] * factor);
+    }
 }
 
 void FluidSolver::advect() {

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import re
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -56,7 +57,9 @@ def load_rows(quick: bool) -> pd.DataFrame:
     df["rjesavac"] = df["rjesavac"].fillna("jacobi")
     is_quick = df["oznaka"].str.startswith("quick")
     df = df[is_quick] if quick else df[~is_quick]
-    return df[(df["valjano"] == 1)] #& (df["viz"] == 0)].copy()
+    df = df[df["valjano"] == 1]
+    # E1 dump pokretanja (oznaka E1-dump) nisu mjerenja vremena: ne ulaze u medijane i broj ponavljanja.
+    return df[~df["oznaka"].str.contains("dump")].copy()
 
 
 def summarize(df: pd.DataFrame) -> pd.DataFrame:
@@ -84,6 +87,24 @@ def best_per_n(s: pd.DataFrame, impl: str, scenario: str) -> pd.DataFrame:
     if sub.empty:
         return sub
     return sub.loc[sub.groupby("N")["ms_ukupno_median"].idxmin()].sort_values("N")
+
+
+def mixed_builds(mdf: pd.DataFrame) -> list[str]:
+    """Opisi razlicitih (commit, flagovi, viz, rjesavac) kombinacija u podacima jedne masine; > 1 znaci mijesanje."""
+    cols = [c for c in ("git_commit", "flagovi", "viz", "rjesavac") if c in mdf.columns]
+    combos = mdf.groupby(cols, dropna=False)["fajl"].agg(lambda f: ", ".join(sorted(set(f)))).reset_index()
+    if len(combos) <= 1:
+        return []
+    return [", ".join(f"{c}={row[c]}" for c in cols) + f"  [{row['fajl']}]" for _, row in combos.iterrows()]
+
+
+def best_config_table(s: pd.DataFrame) -> pd.DataFrame:
+    """Koja OpenMP konfiguracija je 'najbolja' za svaki N (S1): isti izbor koriste E2, E4 i H4."""
+    b = best_per_n(s, "omp", "S1")
+    if b.empty:
+        return pd.DataFrame()
+    return b[["N", "niti", "raspored", "ms_ukupno_median", "ms_ukupno_min", "ms_ukupno_max"]].rename(columns={
+        "ms_ukupno_median": "ms/korak (medijana)", "ms_ukupno_min": "min", "ms_ukupno_max": "max"})
 
 
 def savefig(fig, path: Path) -> Path:
@@ -154,6 +175,11 @@ def plot_time_vs_n(s: pd.DataFrame, out: Path) -> list[Path]:
                      capsize=4, color=IMPL_COLORS[impl], label=label)
         ax2.errorbar(sub["N"], sub["mcelija_s_median"], yerr=error_bars(sub, "mcelija_s"), marker="o",
                      capsize=4, color=IMPL_COLORS[impl], label=label)
+    for impl, sub in series:
+        if impl == "omp":
+            for _, r in sub.iterrows():
+                ax1.annotate(f"{r['niti']} niti, {r['raspored']}", (r["N"], r["ms_ukupno_median"]), fontsize=7,
+                             textcoords="offset points", xytext=(4, -12), color=IMPL_COLORS[impl])
     ns = sorted(set().union(*[set(sub["N"]) for _, sub in series]))
     for ax in (ax1, ax2):
         ax.set_xlabel("Veličina mreže N (N³ ćelija)")
@@ -170,19 +196,21 @@ def plot_time_vs_n(s: pd.DataFrame, out: Path) -> list[Path]:
 
 
 def e3_table(s: pd.DataFrame) -> pd.DataFrame:
+    """Ubrzanje prema serijskoj verziji. static za sve brojeve niti; dynamic samo gdje je mjeren (puni brojevi niti)."""
     rows = []
     for n in (64, 128):
         base = s[(s["impl"] == "serial") & (s["scenarij"] == "S1") & (s["N"] == n)]
-        par = s[(s["impl"] == "omp") & (s["scenarij"] == "S1") & (s["N"] == n) & (s["raspored"] == "static")]
-        if base.empty or par.empty:
+        if base.empty:
             continue
         t_ser = base.iloc[0]["ms_ukupno_median"]
-        for _, r in par.iterrows():
-            threads = int(r["niti"])
-            rows.append(dict(N=n, niti=threads, ubrzanje=t_ser / r["ms_ukupno_median"],
-                             ubrzanje_min=t_ser / r["ms_ukupno_max"], ubrzanje_max=t_ser / r["ms_ukupno_min"],
-                             efikasnost=t_ser / r["ms_ukupno_median"] / threads))
-    return pd.DataFrame(rows).sort_values(["N", "niti"]) if rows else pd.DataFrame()
+        for sched in ("static", "dynamic"):
+            par = s[(s["impl"] == "omp") & (s["scenarij"] == "S1") & (s["N"] == n) & (s["raspored"] == sched)]
+            for _, r in par.iterrows():
+                threads = int(r["niti"])
+                rows.append(dict(N=n, raspored=sched, niti=threads, ubrzanje=t_ser / r["ms_ukupno_median"],
+                                 ubrzanje_min=t_ser / r["ms_ukupno_max"], ubrzanje_max=t_ser / r["ms_ukupno_min"],
+                                 efikasnost=t_ser / r["ms_ukupno_median"] / threads))
+    return pd.DataFrame(rows).sort_values(["N", "raspored", "niti"]) if rows else pd.DataFrame()
 
 
 def plot_e3(table: pd.DataFrame, out: Path) -> list[Path]:
@@ -192,15 +220,18 @@ def plot_e3(table: pd.DataFrame, out: Path) -> list[Path]:
     max_t = int(table["niti"].max())
     ax1.plot([1, max_t], [1, max_t], "k--", lw=1, label="idealno ubrzanje")
     ax2.axhline(1.0, color="black", ls="--", lw=1, label="idealna efikasnost")
-    for n, sub in table.groupby("N"):
+    colors = {n: c for n, c in zip(sorted(table["N"].unique()), plt.cm.tab10(np.arange(10)))}
+    for (n, sched), sub in table.groupby(["N", "raspored"]):
+        style = "-" if sched == "static" else ":"
+        label = f"N = {n}³, {sched}"
         yerr = np.vstack([sub["ubrzanje"] - sub["ubrzanje_min"], sub["ubrzanje_max"] - sub["ubrzanje"]])
-        ax1.errorbar(sub["niti"], sub["ubrzanje"], yerr=yerr, marker="o", capsize=4, label=f"N = {n}³")
-        ax2.plot(sub["niti"], sub["efikasnost"], marker="o", label=f"N = {n}³")
+        ax1.errorbar(sub["niti"], sub["ubrzanje"], yerr=yerr, marker="o", capsize=4, ls=style, color=colors[n], label=label)
+        ax2.plot(sub["niti"], sub["efikasnost"], marker="o", ls=style, color=colors[n], label=label)
     for ax in (ax1, ax2):
         ax.set_xlabel("Broj niti")
         ax.set_xticks(sorted(table["niti"].unique()))
         ax.grid(alpha=0.3)
-        ax.legend(fontsize=9)
+        ax.legend(fontsize=8)
     ax1.set_ylabel("Ubrzanje T_serijska / T_OpenMP")
     ax1.set_title("E3: ubrzanje OpenMP verzije, S1")
     ax2.set_ylabel("Efikasnost = ubrzanje / broj niti")
@@ -213,16 +244,20 @@ def plot_e5(s: pd.DataFrame, out: Path) -> list[Path]:
     paths = []
     omp = s[(s["impl"] == "omp") & (s["raspored"].isin(["static", "dynamic"]))]
     if not omp.empty:
-        omp = omp[omp["niti"] == str(omp["niti"].astype(int).max())]
-        groups = [(sc, n) for sc in ("S1", "S2") for n in (64, 128)
-                  if not omp[(omp["scenarij"] == sc) & (omp["N"] == n)].empty]
+        groups = []
+        for sc in ("S1", "S2"):
+            for n in (64, 128):
+                for t in sorted(omp[(omp["scenarij"] == sc) & (omp["N"] == n)]["niti"].astype(int).unique()):
+                    sub = omp[(omp["scenarij"] == sc) & (omp["N"] == n) & (omp["niti"] == str(t))]
+                    if set(sub["raspored"]) == {"static", "dynamic"}:
+                        groups.append((sc, n, t))
         if groups:
-            fig, ax = plt.subplots(figsize=(8, 4.5))
+            fig, ax = plt.subplots(figsize=(max(8, 1.3 * len(groups) + 2), 4.5))
             x = np.arange(len(groups))
             for i, sched in enumerate(("static", "dynamic")):
                 vals, errs = [], []
-                for sc, n in groups:
-                    r = omp[(omp["scenarij"] == sc) & (omp["N"] == n) & (omp["raspored"] == sched)]
+                for sc, n, t in groups:
+                    r = omp[(omp["scenarij"] == sc) & (omp["N"] == n) & (omp["niti"] == str(t)) & (omp["raspored"] == sched)]
                     if r.empty:
                         vals.append(np.nan)
                         errs.append((0, 0))
@@ -232,9 +267,9 @@ def plot_e5(s: pd.DataFrame, out: Path) -> list[Path]:
                         errs.append((r["ms_ukupno_median"] - r["ms_ukupno_min"], r["ms_ukupno_max"] - r["ms_ukupno_median"]))
                 ax.bar(x + (i - 0.5) * 0.38, vals, 0.38, yerr=np.array(errs).T, capsize=4, label=sched)
             ax.set_xticks(x)
-            ax.set_xticklabels([f"{sc}, N = {n}³" for sc, n in groups])
+            ax.set_xticklabels([f"{sc}, N = {n}³\n{t} niti" for sc, n, t in groups], fontsize=8)
             ax.set_ylabel("Vrijeme po koraku [ms]")
-            ax.set_title("E5: statičko i dinamičko raspoređivanje (OpenMP, najveći broj niti)")
+            ax.set_title("E5: statičko i dinamičko raspoređivanje (OpenMP)")
             ax.legend(title="schedule")
             ax.grid(axis="y", alpha=0.3)
             paths.append(savefig(fig, out / "E5_openmp_raspored.png"))
@@ -376,7 +411,7 @@ def hypotheses(s: pd.DataFrame, e1: pd.DataFrame, e3: pd.DataFrame) -> list[tupl
         out.append(("H3", WAITING_OMP, "E3 traži OpenMP mjerenja za 1, 2, 4, … niti."))
     else:
         parts, supported = [], True
-        for n, sub in e3.groupby("N"):
+        for n, sub in e3[e3["raspored"] == "static"].groupby("N"):
             top = sub.loc[sub["niti"].idxmax()]
             supported &= top["ubrzanje"] > 1.0 and top["efikasnost"] < 0.9
             parts.append(f"N={n}³: {int(top['niti'])} niti → ubrzanje {top['ubrzanje']:.2f}, efikasnost {top['efikasnost']:.2f}")
@@ -404,6 +439,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--quick", action="store_true", help="analiziraj samo --quick pokretanja")
     ap.add_argument("--results-dir", type=Path, default=RESULTS, help="folder sa rezultatima (bench/results)")
+    ap.add_argument("--allow-mixed", action="store_true",
+                    help="dozvoli mijesanje mjerenja sa razlicitim commitom/flagovima/viz/rjesavac (inace greska)")
     args = ap.parse_args()
     RESULTS = args.results_dir.resolve()
 
@@ -420,6 +457,12 @@ def main() -> int:
           "Vrijednosti su medijane ponavljanja; raspon je min–max. Vrijeme koraka obuhvata faze 0–6 "
           "(dijagnostika i izvoz nisu uključeni).\n"]
     for machine, mdf in df.groupby("masina"):
+        mixed = mixed_builds(mdf)
+        if mixed and not args.allow_mixed:
+            print(f"Masina {machine}: u {RESULTS} su mjerenja iz razlicitih buildova/profila, koja bi se pomijesala u "
+                  f"istim medijanama:\n  " + "\n  ".join(mixed) +
+                  "\nStara mjerenja premjesti u drugi folder (pa --results-dir), ili dodaj --allow-mixed.", file=sys.stderr)
+            return 1
         out = plots_root / re.sub(r"[^A-Za-z0-9_.-]+", "_", machine)
         s = summarize(mdf)
         first = mdf.iloc[0]
@@ -445,6 +488,8 @@ def main() -> int:
         totals = share[[c for c, _ in PHASES]].sum(axis=1)
         for c, name in PHASES:
             share[name + " %"] = 100.0 * share[c] / totals
+        md.append("\n### Najbolja OpenMP konfiguracija po N (S1; koristi je E2, E4 i H4)\n")
+        md.append(md_table(best_config_table(s)))
         md.append("\n### E2: udio faza u vremenu koraka [%]\n")
         md.append(md_table(share[["scenarij", "N", "implementacija"] + [n + " %" for _, n in PHASES]], ".1f"))
 

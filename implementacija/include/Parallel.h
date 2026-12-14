@@ -29,6 +29,45 @@
 //    strukture prepisati u lokalne const varijable (inace ih kompajler cita iz memorije u svakoj iteraciji).
 //    Vidi jacobiSlice/redBlackSlice u Pressure.cpp. Uvijek uporediti --impl serial prije i poslije.
 
+// ---------------------------------------------------------------------------------------------------------
+// SIMD (vektorizacija). Makro FLUID_SIMD se stavlja neposredno ispred UNUTRASNJE petlje po i (uzastopni
+// elementi u memoriji), unutar vec postojece OpenMP petlje po k:
+//
+//     #pragma omp for schedule(runtime)          // niti dijele k-slojeve (nepromijenjeno)
+//     for (int k = ...; ++k)
+//         for (int j = ...; ++j) {
+//             FLUID_SIMD                           // SIMD registri dijele i-petlju unutar jedne niti
+//             for (int i = ...; ++i) { ... }
+//         }
+//
+// Dva nivoa paralelizma su tako odvojena: niti (jezgra) po k, SIMD trake (AVX registri) po i.
+// Pravila koja vrijede za svaku petlju sa FLUID_SIMD:
+//  - iteracije moraju biti nezavisne (nema citanja onoga sto druga iteracija pise u istom prolazu);
+//    FLUID_SIMD je obecanje kompajleru, ne provjera, pa pogresno obecanje daje tihe pogresne rezultate;
+//  - bez break/return/izuzetaka u tijelu; uslovi se pisu kao `uslov ? a : b` (blend), a ne `continue`;
+//  - SUME se NE vektorizuju: SIMD sabira parcijalne sume po trakama, pa bi se redoslijed sabiranja
+//    promijenio i rezultat vise ne bi bio bit-po-bit isti kao serijski (isti razlog kao za sumSlices);
+//  - citanja koja bi izasla iz polja za neku traku (susjedi na rubu kutije) se ne smiju pisati kao
+//    `a > 0 ? a * p[idx - 1] : 0`, osim ako je indeks za SVE trake petlje unutar polja (vidi Pressure.cpp).
+//
+// MSVC: `#pragma omp simd` radi samo uz /openmp:experimental (ili /openmp:llvm, zavisno od verzije).
+// Zato se makro ukljucuje tek kad CMake definise FLUID_HAVE_OMP_SIMD=1; inace se koristi `loop(ivdep)`,
+// koji MSVC-ovom auto-vektorizatoru kaze da u petlji nema zavisnosti (isto obecanje, ali samo savjet).
+// gcc/clang: -fopenmp-simd (ili -fopenmp).
+#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(FLUID_HAVE_OMP_SIMD) && FLUID_HAVE_OMP_SIMD
+#define FLUID_SIMD __pragma(omp simd)
+#define FLUID_SIMD_NAME "omp simd"
+#else
+#define FLUID_SIMD __pragma(loop(ivdep))
+#define FLUID_SIMD_NAME "loop(ivdep) + MSVC auto-vektorizator"
+#endif
+#else
+#define FLUID_PRAGMA_STR_(x) _Pragma(#x)
+#define FLUID_SIMD FLUID_PRAGMA_STR_(omp simd)
+#define FLUID_SIMD_NAME "omp simd"
+#endif
+
 // true ako je program preveden sa OpenMP-om (CMake: FLUID_WITH_OPENMP).
 bool openmpAvailable();
 // Broj niti za paralelne petlje (--threads); bez OpenMP-a ne radi nista.
@@ -36,6 +75,8 @@ void setThreadCount(int threads);
 int  maxThreadCount();
 // "static" ili "dynamic" za schedule(runtime) (--schedule); vraca false za nepoznat naziv.
 bool setLoopSchedule(const std::string& schedule);
+// Naziv nacina vektorizacije (FLUID_SIMD) za ispis u zaglavlju izvjestaja.
+const char* simdMode();
 
 // Deterministicka suma po k-slojevima: partial[k] = sliceSum(k) (svaki sloj sabire jedna nit, uvijek istim
 // redom), pa se partial[0..n-1] sabere u jednoj niti. Rezultat je bit-po-bit isti za bilo koji broj niti i

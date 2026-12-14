@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Parallel.h"
+
 // Uzgon, formula (4), na vertikalnu brzinu w (osa z prema gore):
 //   S1, S2, S4: fz = b c;   S3: fz = -alpha c + beta theta, zatim hladjenje theta *= (1 - k dt).
 // w-stranica lezi izmedju dvije celije i nema svoje c ni theta, pa se uzima njihova srednja
@@ -13,46 +15,80 @@
 // je obavezna, jer hladjenje i blijedjenje mijenjaju upravo theta i c (bez barijere bi nit koja je zavrsila
 // uzgon mogla ohladiti theta koju druga nit jos cita za svoj uzgon). Hladjenje i blijedjenje su medjusobno
 // nezavisni (razlicita polja), pa idu sa nowait.
+//
+// SIMD: niti dijele k-slojeve (omp for), a unutar reda (j, k) se petlja po i vektorizuje (FLUID_SIMD).
+// Stranice uz prepreku (blockedW) se ne preskacu sa `continue` nego se rezultat bira blendom
+// (`blocked ? staro : novo`), jer `continue` otezava vektorizaciju. Racun je isti element po element, pa je
+// rezultat bit-po-bit isti kao prije. Hladjenje i blijedjenje su ravne petlje; podijeljene su po k-slojevima
+// (n * n uzastopnih elemenata), da bi se ispod `omp for` mogao staviti FLUID_SIMD bez OpenMP 4.0 `for simd`.
 void FluidSolver::applyForces() {
     Grid3D& g = grid_;
     const int   n = g.n();
     const float dt = cfg_.dt;
-    const std::ptrdiff_t cells = static_cast<std::ptrdiff_t>(g.cellCount());
+    const int   slice = n * n;
     const bool  cool = cfg_.useTemperature;
     const bool  decay = cfg_.smokeDecay > 0.0f;
     const float keepTheta = 1.0f - cfg_.coolingK * dt;
     const float keepSmoke = 1.0f - cfg_.smokeDecay * dt;
+    const bool  useTheta = cfg_.useTemperature;
+    const float alpha = cfg_.alpha, beta = cfg_.beta, buoyancyB = cfg_.buoyancyB;
+
+    const float* const c = g.c.data();
+    const float* const thetaIn = g.theta.data();
+    float* const       w = g.w.data();
+    float* const       thetaOut = g.theta.data();
+    float* const       cOut = g.c.data();
 
 #pragma omp parallel if(omp_)
     {
 #pragma omp for schedule(runtime)
         for (int k = 1; k < n; ++k)
-            for (int j = 0; j < n; ++j)
-                for (int i = 0; i < n; ++i) {
-                    if (g.blockedW(i, j, k)) continue;
-                    const std::size_t below = g.idxC(i, j, k - 1);
-                    const std::size_t above = g.idxC(i, j, k);
-                    const float       smokeOnFace = 0.5f * (g.c[below] + g.c[above]);
-                    float             fz;
-                    if (cfg_.useTemperature) {
-                        const float thetaOnFace = 0.5f * (g.theta[below] + g.theta[above]);
-                        fz = -cfg_.alpha * smokeOnFace + cfg_.beta * thetaOnFace;
-                    }
-                    else {
-                        fz = cfg_.buoyancyB * smokeOnFace;
-                    }
-                    g.w[g.idxW(i, j, k)] += dt * fz;
+            for (int j = 0; j < n; ++j) {
+                const std::size_t below = g.idxC(0, j, k - 1);
+                const std::size_t above = g.idxC(0, j, k);
+                float* const      wRow = w + g.idxW(0, j, k);
+                if (useTheta) {
+                    FLUID_SIMD
+                        for (int i = 0; i < n; ++i) {
+                            const float smokeOnFace = 0.5f * (c[below + i] + c[above + i]);
+                            const float thetaOnFace = 0.5f * (thetaIn[below + i] + thetaIn[above + i]);
+                            const float fz = -alpha * smokeOnFace + beta * thetaOnFace;
+                            const float wNew = wRow[i] + dt * fz;
+                            wRow[i] = g.blockedW(i, j, k) ? wRow[i] : wNew;
+                        }
                 }
+                else {
+                    FLUID_SIMD
+                        for (int i = 0; i < n; ++i) {
+                            const float smokeOnFace = 0.5f * (c[below + i] + c[above + i]);
+                            const float fz = buoyancyB * smokeOnFace;
+                            const float wNew = wRow[i] + dt * fz;
+                            wRow[i] = g.blockedW(i, j, k) ? wRow[i] : wNew;
+                        }
+                }
+            }
         // <- implicitna barijera
 
         if (cool) {
 #pragma omp for schedule(static) nowait
-            for (std::ptrdiff_t idx = 0; idx < cells; ++idx) g.theta[idx] *= keepTheta;
+            for (int k = 0; k < n; ++k) {
+                const int len = slice;
+                const float factor = keepTheta;
+                float* __restrict t = thetaOut + static_cast<std::size_t>(len) * k;
+                FLUID_SIMD
+                    for (int i = 0; i < len; ++i) t[i] *= factor;
+            }
         }
         // Blijedjenje dima (S10, S11): para isparava, pa oblak postepeno nestaje umjesto da se gomila pod plafonom.
         if (decay) {
 #pragma omp for schedule(static) nowait
-            for (std::ptrdiff_t idx = 0; idx < cells; ++idx) g.c[idx] *= keepSmoke;
+            for (int k = 0; k < n; ++k) {
+                const int len = slice;
+                const float factor = keepSmoke;
+                float* __restrict s = cOut + static_cast<std::size_t>(len) * k;
+                FLUID_SIMD
+                    for (int i = 0; i < len; ++i) s[i] *= factor;
+            }
         }
     }
 
@@ -76,6 +112,17 @@ void FluidSolver::applyVorticityConfinement() {
     for (std::vector<float>* b : { &cu_, &cv_, &cw_, &ox_, &oy_, &oz_, &om_ })
         if (b->size() != cells) b->assign(cells, 0.0f);
 
+    // Pokazivaci za SIMD petlje (nakon assign(), koji bi mogao premjestiti bafere).
+    float* const       cuP = cu_.data();
+    float* const       cvP = cv_.data();
+    float* const       cwP = cw_.data();
+    const float* const uP = g.u.data();
+    const float* const vP = g.v.data();
+    const float* const wP = g.w.data();
+    float* const       uW = g.u.data();
+    float* const       vW = g.v.data();
+    float* const       wW = g.w.data();
+
     auto diff = [&](const std::vector<float>& f, int i, int j, int k, int axis) -> float {
         int ip = i, jp = j, kp = k, im = i, jm = j, km = k;
         if (axis == 0) { ++ip; --im; }
@@ -98,14 +145,24 @@ void FluidSolver::applyVorticityConfinement() {
 #pragma omp parallel if(omp_)
     {
 #pragma omp for schedule(runtime)
+        // SIMD: prosjek dvije stranice u centar celije; sve su uzastopne adrese po i, bez grananja.
         for (int k = 0; k < n; ++k)
-            for (int j = 0; j < n; ++j)
-                for (int i = 0; i < n; ++i) {
-                    const std::size_t c = g.idxC(i, j, k);
-                    cu_[c] = 0.5f * (g.u[g.idxU(i, j, k)] + g.u[g.idxU(i + 1, j, k)]);
-                    cv_[c] = 0.5f * (g.v[g.idxV(i, j, k)] + g.v[g.idxV(i, j + 1, k)]);
-                    cw_[c] = 0.5f * (g.w[g.idxW(i, j, k)] + g.w[g.idxW(i, j, k + 1)]);
-                }
+            for (int j = 0; j < n; ++j) {
+                const std::size_t c0 = g.idxC(0, j, k);
+                const std::size_t u0 = g.idxU(0, j, k);
+                const std::size_t vLo = g.idxV(0, j, k), vHi = g.idxV(0, j + 1, k);
+                const std::size_t wLo = g.idxW(0, j, k), wHi = g.idxW(0, j, k + 1);
+                const int len = n;
+                float* __restrict const cuR = cuP + c0;
+                float* __restrict const cvR = cvP + c0;
+                float* __restrict const cwR = cwP + c0;
+                FLUID_SIMD
+                    for (int i = 0; i < len; ++i) {
+                        cuR[i] = 0.5f * (uP[u0 + i] + uP[u0 + i + 1]);
+                        cvR[i] = 0.5f * (vP[vLo + i] + vP[vHi + i]);
+                        cwR[i] = 0.5f * (wP[wLo + i] + wP[wHi + i]);
+                    }
+            }
 
 #pragma omp for schedule(runtime)
         for (int k = 0; k < n; ++k)
@@ -140,24 +197,40 @@ void FluidSolver::applyVorticityConfinement() {
                 }
 
 #pragma omp for schedule(runtime) nowait
+        // SIMD: dodavanje sile na stranice; `blocked ? staro : novo` umjesto if-a (blend).
         for (int k = 0; k < n; ++k)
-            for (int j = 0; j < n; ++j)
-                for (int i = 1; i < n; ++i)
-                    if (!g.blockedU(i, j, k))
-                        g.u[g.idxU(i, j, k)] += dt * 0.5f * (cu_[g.idxC(i - 1, j, k)] + cu_[g.idxC(i, j, k)]);
+            for (int j = 0; j < n; ++j) {
+                const std::size_t c0 = g.idxC(0, j, k);
+                float* const      uRow = uW + g.idxU(0, j, k);
+                FLUID_SIMD
+                    for (int i = 1; i < n; ++i) {
+                        const float uNew = uRow[i] + dt * 0.5f * (cuP[c0 + i - 1] + cuP[c0 + i]);
+                        uRow[i] = g.blockedU(i, j, k) ? uRow[i] : uNew;
+                    }
+            }
 
 #pragma omp for schedule(runtime) nowait
         for (int k = 0; k < n; ++k)
-            for (int j = 1; j < n; ++j)
-                for (int i = 0; i < n; ++i)
-                    if (!g.blockedV(i, j, k))
-                        g.v[g.idxV(i, j, k)] += dt * 0.5f * (cv_[g.idxC(i, j - 1, k)] + cv_[g.idxC(i, j, k)]);
+            for (int j = 1; j < n; ++j) {
+                const std::size_t cLo = g.idxC(0, j - 1, k), cHi = g.idxC(0, j, k);
+                float* const      vRow = vW + g.idxV(0, j, k);
+                FLUID_SIMD
+                    for (int i = 0; i < n; ++i) {
+                        const float vNew = vRow[i] + dt * 0.5f * (cvP[cLo + i] + cvP[cHi + i]);
+                        vRow[i] = g.blockedV(i, j, k) ? vRow[i] : vNew;
+                    }
+            }
 
 #pragma omp for schedule(runtime) nowait
         for (int k = 1; k < n; ++k)
-            for (int j = 0; j < n; ++j)
-                for (int i = 0; i < n; ++i)
-                    if (!g.blockedW(i, j, k))
-                        g.w[g.idxW(i, j, k)] += dt * 0.5f * (cw_[g.idxC(i, j, k - 1)] + cw_[g.idxC(i, j, k)]);
+            for (int j = 0; j < n; ++j) {
+                const std::size_t cLo = g.idxC(0, j, k - 1), cHi = g.idxC(0, j, k);
+                float* const      wRow = wW + g.idxW(0, j, k);
+                FLUID_SIMD
+                    for (int i = 0; i < n; ++i) {
+                        const float wNew = wRow[i] + dt * 0.5f * (cwP[cLo + i] + cwP[cHi + i]);
+                        wRow[i] = g.blockedW(i, j, k) ? wRow[i] : wNew;
+                    }
+            }
     }
 }

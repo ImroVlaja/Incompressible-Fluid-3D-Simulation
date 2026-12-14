@@ -1,6 +1,6 @@
 {
-  "2026-12-06.csv": {
-    "pocetak": "2026-12-06T14:53:28",
+  "2026-12-13.csv": {
+    "pocetak": "2026-12-13T18:52:00",
     "program": {
       "masina": "IMRANLAPTOP",
       "cpu": "AMD Ryzen 5 5600H with Radeon Graphics",
@@ -12,7 +12,7 @@
       "kompajler": "MSVC 194435226",
       "flagovi": "/DWIN32 /D_WINDOWS /EHsc /O2 /Ob2 /DNDEBUG",
       "build_tip": "Release",
-      "git_commit": "84e094e4d960",
+      "git_commit": "3b125cd23810",
       "git_izmijenjeno": "1",
       "implementacije": "serial, omp",
       "omp_niti": "12"
@@ -28,10 +28,35 @@
       "OMP_PROC_BIND": "close",
       "OMP_PLACES": "cores"
     },
-    "koraci": 200,
-    "zagrijavanje": 10,
+    "koraci_po_N": {
+      "32": 1000,
+      "64": 200,
+      "96": 200,
+      "128": 200
+    },
+    "ponavljanja": 10,
+    "zagrijavanje_po_N": {
+      "32": 50,
+      "64": 10,
+      "96": 10,
+      "128": 10
+    },
+    "niti_sweep": [
+      1,
+      2,
+      4,
+      6,
+      8,
+      12
+    ],
+    "niti_puni": [
+      6,
+      12
+    ],
+    "etiketa": "",
     "quick": false,
     "rjesavac": "rb",
-    "viz": true
+    "viz": true,
+    "redoslijed": "ispreplecen, nasumican"
   }
 }

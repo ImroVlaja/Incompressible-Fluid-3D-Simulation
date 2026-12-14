@@ -78,32 +78,53 @@ float FluidSolver::tunnelSpeed() const {
 // stranica: d = sum(a * u po stranicama) / h, tj. tok kroz otvorenu povrsinu. Bez mreze prepreke su udjeli
 // 0 ili 1 (Grid3D::fractionsFromMask), a brzina na zatvorenoj stranici je ionako 0, pa je to tacno (7).
 // Na MAC mrezi celija (i,j,k) ima lijevu stranicu u(i) i desnu u(i+1).
+// SIMD: glavna petlja racuna tok za sve celije u redu bez grananja. Zidovi tunela (i == 0 i i == n - 1) i
+// cvrste celije se poprave poslije nje.
 void FluidSolver::computeDivergence() {
     const Grid3D& g = grid_;
     const int     n = g.n();
     const float   invH = 1.0f / g.h();
     const bool    tunnel = cfg_.tunnel.enabled;   // zidovi x su otvoreni (zadani tok), iako je au tamo 0
 
+    const float* const au = g.au.data();
+    const float* const av = g.av.data();
+    const float* const aw = g.aw.data();
+    const float* const u = g.u.data();
+    const float* const v = g.v.data();
+    const float* const w = g.w.data();
+    const auto* const  solid = g.solid.data();
+    float* const       div = div_.data();
+
     // Svaka celija pise samo svoj div_[idx] i cita brzine sa svojih stranica.
 #pragma omp parallel for schedule(runtime) if(omp_)
     for (int k = 0; k < n; ++k)
-        for (int j = 0; j < n; ++j)
-            for (int i = 0; i < n; ++i) {
-                const std::size_t idx = g.idxC(i, j, k);
-                if (g.solid[idx]) {
-                    div_[idx] = 0.0f;
-                    continue;
+        for (int j = 0; j < n; ++j) {
+            const std::size_t row = g.idxC(0, j, k);
+            const std::size_t uRow = g.idxU(0, j, k);
+            const std::size_t vLo = g.idxV(0, j, k), vHi = g.idxV(0, j + 1, k);
+            const std::size_t wLo = g.idxW(0, j, k), wHi = g.idxW(0, j, k + 1);
+            const int len = n;   // lokalna granica petlje (MSVC kod 501)
+            float* __restrict const dR = div + row;
+            FLUID_SIMD
+                for (int i = 0; i < len; ++i) {
+                    const float du = au[uRow + i + 1] * u[uRow + i + 1] - au[uRow + i] * u[uRow + i];
+                    const float dv = av[vHi + i] * v[vHi + i] - av[vLo + i] * v[vLo + i];
+                    const float dw = aw[wHi + i] * w[wHi + i] - aw[wLo + i] * w[wLo + i];
+                    dR[i] = (du + dv + dw) * invH;
                 }
-                const std::size_t ul = g.idxU(i, j, k), ur = g.idxU(i + 1, j, k);
-                const std::size_t vl = g.idxV(i, j, k), vr = g.idxV(i, j + 1, k);
-                const std::size_t wl = g.idxW(i, j, k), wr = g.idxW(i, j, k + 1);
-                const float aul = (tunnel && i == 0) ? 1.0f : g.au[ul];
-                const float aur = (tunnel && i == n - 1) ? 1.0f : g.au[ur];
-                const float du = aur * g.u[ur] - aul * g.u[ul];
-                const float dv = g.av[vr] * g.v[vr] - g.av[vl] * g.v[vl];
-                const float dw = g.aw[wr] * g.w[wr] - g.aw[wl] * g.w[wl];
-                div_[idx] = (du + dv + dw) * invH;
-            }
+            // Rubni slucajevi van glavne petlje, da u njoj nema grananja.
+            if (tunnel)
+                for (const int i : { 0, len - 1 }) {
+                    const float aul = i == 0 ? 1.0f : au[uRow + i];
+                    const float aur = i == len - 1 ? 1.0f : au[uRow + i + 1];
+                    const float du = aur * u[uRow + i + 1] - aul * u[uRow + i];
+                    const float dv = av[vHi + i] * v[vHi + i] - av[vLo + i] * v[vLo + i];
+                    const float dw = aw[wHi + i] * w[wHi + i] - aw[wLo + i] * w[wLo + i];
+                    dR[i] = (du + dv + dw) * invH;
+                }
+            for (int i = 0; i < len; ++i)
+                if (solid[row + i]) dR[i] = 0.0f;
+        }
 }
 
 // reduction(max:) je deterministicka: maksimum ne zavisi od redoslijeda (za razliku od sume).
@@ -133,14 +154,20 @@ namespace {
     };
 
     // Jacobi: pNew = [sum a_f pOld_f - coef d] / sum a_f u sloju k.
-    void jacobiSlice(const PressureStencil& s, const float* pOld, float* pNew, int k) {
-        // Lokalne kopije: upis u p/pNew bi inace (za kompajler) mogao promijeniti s, pa bi s.au, s.coef...
-        // citao iz memorije u svakoj iteraciji umjesto da ih drzi u registrima.
-        const float* const au = s.au;
-        const float* const av = s.av;
-        const float* const aw = s.aw;
-        const float* const invDiag = s.invDiag;
-        const float* const div = s.div;
+    //
+    // SIMD: red (j, k) ciji su svi susjedi (j +- 1, k +- 1) unutar kutije je "unutrasnji"; u njemu je i svaki
+    // pristup idx +- 1 unutar polja za SVE i = 0..n-1 (i = 0 cita zadnju celiju prethodnog reda, i = n-1 prvu
+    // sljedeceg; te vrijednosti se odbacuju jer je tamo a = 0). Zato se tamo `if (a > 0) sum += ...` pise kao
+    // `sum += a * p` (za a == 0 doprinos je nula), bez grananja. Dodavanje nule ne mijenja
+    // sum (sum nikad nije -0), a redoslijed sabiranja je isti, pa je rezultat bit-po-bit isti kao skalarna
+    // verzija. Redovi uz plohe kutije (j ili k = 0 ili n-1) idu skalarnom putanjom, jer bi idx - nn ili
+    // idx + nn tamo izasli iz polja.
+    void jacobiSlice(const PressureStencil& s, const float* __restrict pOld, float* __restrict pNew, int k) {
+        const float* __restrict const au = s.au;
+        const float* __restrict const av = s.av;
+        const float* __restrict const aw = s.aw;
+        const float* __restrict const invDiag = s.invDiag;
+        const float* __restrict const div = s.div;
         const float       coef = s.coef;
         const int         n = s.n;
         const std::size_t sn = static_cast<std::size_t>(n), nn = sn * sn;
@@ -148,6 +175,45 @@ namespace {
             const std::size_t row = sn * (static_cast<std::size_t>(j) + sn * k);                          // idxC(0,j,k)
             const std::size_t uRow = (sn + 1) * (static_cast<std::size_t>(j) + sn * k);                   // idxU(0,j,k)
             const std::size_t vRow = sn * (static_cast<std::size_t>(j) + (sn + 1) * static_cast<std::size_t>(k));  // idxV(0,j,k)
+            const bool interiorRow = j > 0 && j < n - 1 && k > 0 && k < n - 1;
+            if (interiorRow) {
+                const float* const pXm = pOld + row - 1;
+                const float* const pXp = pOld + row + 1;
+                const float* const pYm = pOld + row - sn;
+                const float* const pYp = pOld + row + sn;
+                const float* const pZm = pOld + row - nn;
+                const float* const pZp = pOld + row + nn;
+                const float* const auL = au + uRow;
+                const float* const auR = au + uRow + 1;
+                const float* const avL = av + vRow;
+                const float* const avR = av + vRow + sn;
+                const float* const awL = aw + row;
+                const float* const awR = aw + row + nn;
+                const float* const idR = invDiag + row;
+                const float* const divR = div + row;
+                float* __restrict const outR = pNew + row;
+
+                FLUID_SIMD
+                    for (int i = 0; i < n; ++i) {
+                        const float id = idR[i];
+                        const float a0 = auL[i], a1 = auR[i];
+                        const float a2 = avL[i], a3 = avR[i];
+                        const float a4 = awL[i], a5 = awR[i];
+                        const float q0 = pXm[i], q1 = pXp[i], q2 = pYm[i], q3 = pYp[i];
+                        const float q4 = pZm[i], q5 = pZp[i];
+                        // Bez ?: (MSVC kod 1100). a >= 0, a za a == 0 proizvod je nula i ne mijenja sum.
+                        float sum = 0.0f;
+                        sum += a0 * q0;
+                        sum += a1 * q1;
+                        sum += a2 * q2;
+                        sum += a3 * q3;
+                        sum += a4 * q4;
+                        sum += a5 * q5;
+                        // id == 0 (cvrsta celija) daje nulu; "+ 0.0f" pretvara -0 u +0, kao skalarna putanja.
+                        outR[i] = (sum - coef * divR[i]) * id + 0.0f;
+                    }
+                continue;
+            }
             for (int i = 0; i < n; ++i) {
                 const std::size_t idx = row + i;
                 const float       id = invDiag[idx];
@@ -168,9 +234,13 @@ namespace {
     }
 
     // Crveno-crni: celije boje `color` u sloju k, u mjestu.
+    //
+    // SIMD: ista podjela na unutrasnje i rubne redove kao u jacobiSlice. U mjestu je sigurno: celija boje
+    // `color` cita samo susjede suprotne boje (idx +- 1, +- sn, +- nn), koje ova petlja ne pise, a korak 2 po
+    // i preskace celije iste boje, pa su iteracije nezavisne (to je obecanje koje FLUID_SIMD daje kompajleru).
+    // Korak 2 znaci da su citanja p[idx +- 1] "strided"; AVX ih sklapa shuffle-ovima, pa je dobitak ovdje
+    // manji nego kod Jacobija i treba ga izmjeriti (--impl serial sa i bez FLUID_SIMD).
     void redBlackSlice(const PressureStencil& s, float* p, float omega, int color, int k) {
-        // Lokalne kopije: upis u p/pNew bi inace (za kompajler) mogao promijeniti s, pa bi s.au, s.coef...
-        // citao iz memorije u svakoj iteraciji umjesto da ih drzi u registrima.
         const float* const au = s.au;
         const float* const av = s.av;
         const float* const aw = s.aw;
@@ -178,12 +248,39 @@ namespace {
         const float* const div = s.div;
         const float       coef = s.coef;
         const int         n = s.n;
+        const bool        plainGS = omega == 1.0f;
         const std::size_t sn = static_cast<std::size_t>(n), nn = sn * sn;
         for (int j = 0; j < n; ++j) {
             const std::size_t row = sn * (static_cast<std::size_t>(j) + sn * k);
             const std::size_t uRow = (sn + 1) * (static_cast<std::size_t>(j) + sn * k);
             const std::size_t vRow = sn * (static_cast<std::size_t>(j) + (sn + 1) * static_cast<std::size_t>(k));
-            for (int i = (color ^ j ^ k) & 1; i < n; i += 2) {
+            const int         start = (color ^ j ^ k) & 1;
+            const bool interiorRow = j > 0 && j < n - 1 && k > 0 && k < n - 1;
+            if (interiorRow) {
+                FLUID_SIMD
+                    for (int i = start; i < n; i += 2) {
+                        const std::size_t idx = row + i;
+                        const float       id = invDiag[idx];
+                        const float       a0 = au[uRow + i], a1 = au[uRow + i + 1];
+                        const float       a2 = av[vRow + i], a3 = av[vRow + i + sn];
+                        const float       a4 = aw[idx], a5 = aw[idx + nn];
+                        const float q0 = p[idx - 1], q1 = p[idx + 1], q2 = p[idx - sn], q3 = p[idx + sn];
+                        const float q4 = p[idx - nn], q5 = p[idx + nn];   // ucitano bezuslovno (blend, ne maskirano ucitavanje)
+                        float sum = 0.0f;
+                        sum += a0 > 0.0f ? a0 * q0 : 0.0f;
+                        sum += a1 > 0.0f ? a1 * q1 : 0.0f;
+                        sum += a2 > 0.0f ? a2 * q2 : 0.0f;
+                        sum += a3 > 0.0f ? a3 * q3 : 0.0f;
+                        sum += a4 > 0.0f ? a4 * q4 : 0.0f;
+                        sum += a5 > 0.0f ? a5 * q5 : 0.0f;
+                        const float gs = (sum - coef * div[idx]) * id;
+                        const float cur = p[idx];
+                        const float upd = plainGS ? gs : cur + omega * (gs - cur);
+                        p[idx] = id == 0.0f ? 0.0f : upd;
+                    }
+                continue;
+            }
+            for (int i = start; i < n; i += 2) {
                 const std::size_t idx = row + i;
                 const float       id = invDiag[idx];
                 if (id == 0.0f) { p[idx] = 0.0f; continue; }
@@ -222,7 +319,7 @@ void FluidSolver::jacobiIteration() {
     const PressureStencil st{ g.au.data(), g.av.data(), g.aw.data(), invDiag_.data(), div_.data(), g.n(),
                               cfg_.rho * h * h / cfg_.dt };
     const float* pOld = g.p.data();
-    float*       pNew = pNew_.data();
+    float* pNew = pNew_.data();
     const int    n = g.n();
 
 #pragma omp for schedule(runtime)
@@ -258,11 +355,11 @@ void FluidSolver::pressureIteration() {
 // nemaju zavisnosti i rezultat je isti bit-po-bit kao serijski. Implicitna barijera na kraju petlje je
 // obavezna: crna boja smije krenuti tek kad je cijela crvena gotova.
 void FluidSolver::redBlackSweep(int color) {
-    Grid3D&     g = grid_;
+    Grid3D& g = grid_;
     const float h = g.h();
     const PressureStencil st{ g.au.data(), g.av.data(), g.aw.data(), invDiag_.data(), div_.data(), g.n(),
                               cfg_.rho * h * h / cfg_.dt };
-    float*      p = g.p.data();
+    float* p = g.p.data();
     const float omega = cfg_.sorOmega;
     const int   n = g.n();
 
@@ -273,21 +370,30 @@ void FluidSolver::redBlackSweep(int color) {
 
 // Suma u double (spec. 5.2) i po k-slojevima (sumSlices): rezultat ne zavisi od broja niti.
 void FluidSolver::subtractMeanPressure() {
-    const Grid3D&     g = grid_;
+    const Grid3D& g = grid_;
     const std::size_t slice = static_cast<std::size_t>(g.n()) * g.n();
     const double sum = sumSlices(g.n(), omp_, [&](int k) {
         double s = 0.0;
         for (std::size_t idx = slice * k; idx < slice * (k + 1); ++idx)
             if (!g.solid[idx]) s += g.p[idx];
         return s;
-    });
+        });
     const std::size_t cnt = g.cellCount() - g.solidCount();
     if (cnt == 0) return;
     const float mean = static_cast<float>(sum / static_cast<double>(cnt));
-    const std::ptrdiff_t cells = static_cast<std::ptrdiff_t>(grid_.p.size());
+    // SIMD: ravna petlja podijeljena po k-slojevima (n * n elemenata); `solid ? staro : staro - mean` je blend.
+    // Samo oduzimanje je elementarno (nije suma), pa je rezultat isti kao prije.
+    const int          n = g.n();
+    const int          sliceLen = n * n;
+    float* const       pp = grid_.p.data();
+    const auto* const  sol = grid_.solid.data();
 #pragma omp parallel for schedule(static) if(omp_)
-    for (std::ptrdiff_t idx = 0; idx < cells; ++idx)
-        if (!grid_.solid[idx]) grid_.p[idx] -= mean;
+    for (int k = 0; k < n; ++k) {
+        float* const      pk = pp + static_cast<std::size_t>(sliceLen) * k;
+        const auto* const sk = sol + static_cast<std::size_t>(sliceLen) * k;
+        FLUID_SIMD
+            for (int i = 0; i < sliceLen; ++i) pk[i] = sk[i] ? pk[i] : pk[i] - mean;
+    }
 }
 
 // grid_.p se ne brise: pritisak iz proslog koraka je pocetna vrijednost, jer se sporo mijenja
@@ -342,7 +448,7 @@ double FluidSolver::pressureResidual() const {
                 double       lap = 0.0;
                 auto         add = [&](float a, std::size_t nb) {
                     if (a > 0.0f) lap += static_cast<double>(a) * (static_cast<double>(g.p[nb]) - pc);
-                };
+                    };
                 add(g.au[g.idxU(i, j, k)], idx - 1);
                 add(g.au[g.idxU(i + 1, j, k)], idx + 1);
                 add(g.av[g.idxV(i, j, k)], idx - n);
@@ -353,40 +459,58 @@ double FluidSolver::pressureResidual() const {
                 s += r * r;
             }
         return s;
-    });
+        });
     return std::sqrt(acc);
 }
 
 // Formula (5): u -= (dt/rho) (p_i - p_{i-1}) / h. Stranica u(i) lezi izmedju celija i-1 i i,
-// pa koristi samo njihovu razliku pritiska. Stranice uz cvrste celije se preskacu i ostaju 0.
+// pa koristi samo njihovu razliku pritiska. Stranice uz cvrste celije se ovdje ipak racunaju, a
+// applyBoundaries() na kraju ih vraca na 0.
 void FluidSolver::projectVelocity() {
     Grid3D& g = grid_;
     const int   n = g.n();
     const float s = cfg_.dt / (cfg_.rho * g.h());
 
     // Kao applyBoundaries(): tri nezavisne petlje (pisu u, v, w; citaju samo p) u jednom regionu, sa nowait.
+    // SIMD: unutar reda (j, k) petlja po i je uzastopna u p i u polju brzine; bez provjere prepreke u petlji.
+    const float* const pp = g.p.data();
+    float* const       uP = g.u.data();
+    float* const       vP = g.v.data();
+    float* const       wP = g.w.data();
 #pragma omp parallel if(omp_)
     {
 #pragma omp for schedule(runtime) nowait
         for (int k = 0; k < n; ++k)
-            for (int j = 0; j < n; ++j)
-                for (int i = 1; i < n; ++i)
-                    if (!g.blockedU(i, j, k))
-                        g.u[g.idxU(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i - 1, j, k)]);
+            for (int j = 0; j < n; ++j) {
+                const std::size_t row = g.idxC(0, j, k);
+                float* const      uRow = uP + g.idxU(0, j, k);
+                const int len = n;
+                const float factor = s;
+                FLUID_SIMD
+                    for (int i = 1; i < len; ++i) uRow[i] -= factor * (pp[row + i] - pp[row + i - 1]);
+            }
 
 #pragma omp for schedule(runtime) nowait
         for (int k = 0; k < n; ++k)
-            for (int j = 1; j < n; ++j)
-                for (int i = 0; i < n; ++i)
-                    if (!g.blockedV(i, j, k))
-                        g.v[g.idxV(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i, j - 1, k)]);
+            for (int j = 1; j < n; ++j) {
+                const std::size_t rowHi = g.idxC(0, j, k), rowLo = g.idxC(0, j - 1, k);
+                float* const      vRow = vP + g.idxV(0, j, k);
+                const int len = n;
+                const float factor = s;
+                FLUID_SIMD
+                    for (int i = 0; i < len; ++i) vRow[i] -= factor * (pp[rowHi + i] - pp[rowLo + i]);
+            }
 
 #pragma omp for schedule(runtime) nowait
         for (int k = 1; k < n; ++k)
-            for (int j = 0; j < n; ++j)
-                for (int i = 0; i < n; ++i)
-                    if (!g.blockedW(i, j, k))
-                        g.w[g.idxW(i, j, k)] -= s * (g.p[g.idxC(i, j, k)] - g.p[g.idxC(i, j, k - 1)]);
+            for (int j = 0; j < n; ++j) {
+                const std::size_t rowHi = g.idxC(0, j, k), rowLo = g.idxC(0, j, k - 1);
+                float* const      wRow = wP + g.idxW(0, j, k);
+                const int len = n;
+                const float factor = s;
+                FLUID_SIMD
+                    for (int i = 0; i < len; ++i) wRow[i] -= factor * (pp[rowHi + i] - pp[rowLo + i]);
+            }
     }
 
     applyBoundaries();

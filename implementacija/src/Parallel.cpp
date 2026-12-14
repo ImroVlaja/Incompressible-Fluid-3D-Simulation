@@ -33,3 +33,5 @@ bool setLoopSchedule(const std::string& schedule) {
     return schedule == "static" || schedule == "dynamic";
 #endif
 }
+
+const char* simdMode() { return FLUID_SIMD_NAME; }
