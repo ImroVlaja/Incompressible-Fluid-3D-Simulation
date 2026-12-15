@@ -23,7 +23,6 @@ docs/
   P10_Izvjestaj_napretka.pdf  raniji izvještaj o napretku (novembar)
   scenariji.md             svi scenariji S0–S14: šta prikazuju, parametri, kako se pokreću
   prikaz_i_izvoz.md        fluid_app (VTK), ParaView izvoz (.vti/.pvd), skripte za video
-  napredak.md              dnevnik rada, mjerenja po fazama i plan (vektorizacija, GPU)
   literatura.md            10 radova i javni repozitoriji na koje se oslanjamo
   1 ... 2 ... 3 .../       PDF-ovi radova
   img/                     slike za dokumentaciju
