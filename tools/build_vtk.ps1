@@ -59,7 +59,7 @@ function New-VtkZip {
     $zh = (Get-FileHash $zipPath -Algorithm SHA256).Hash
     Write-Host "  $zipPath  ($([math]::Round((Get-Item $zipPath).Length/1MB,0)) MB)"
     Write-Host "  SHA256 $zh"
-    Write-Host "  Clanovi tima: raspakovati u implementacija\extern\ (vidi docs/render.md)"
+    Write-Host "  Clanovi tima: raspakovati u implementacija\extern\ (vidi docs/prikaz_i_izvoz.md)"
 }
 
 if (Test-Path (Join-Path $Prefix "lib\cmake\vtk-$Major\vtk-config.cmake")) {

@@ -27,6 +27,6 @@ bench/results/*/logs/
 bench/results/*/*_quick*.csv
 bench/results/plots_quick/
 bench/results/summary_quick.md
-
+docs/napredak.md
 # VTune rezultati (lokalno, veliki)
 PRS/

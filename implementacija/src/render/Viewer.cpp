@@ -242,6 +242,11 @@ Viewer::Viewer(const SceneStyle& style, int n, const TriMesh& mesh, const Viewer
         // bijela (tinta, S4/S5)
         d_->ren->GradientBackgroundOff();
         d_->ren->SetBackground(bg[0], bg[1], bg[2]);
+    } else if (style.lightBackground) {
+        // svijetla studijska pozadina (S4/S5, posuda sa vodom): bijelo gore, malo tamnije dolje
+        d_->ren->GradientBackgroundOn();
+        d_->ren->SetBackground(bg[0] * 0.80, bg[1] * 0.80, bg[2] * 0.81);
+        d_->ren->SetBackground2(bg[0], bg[1], bg[2]);
     } else {
         d_->ren->GradientBackgroundOn();
         d_->ren->SetBackground(bg[0] * 0.45, bg[1] * 0.45, bg[2] * 0.45);
@@ -477,23 +482,57 @@ bool Viewer::Impl::buildRoom(const std::string& dir)
     return shown > 0;
 }
 
-// Voda do nivoa (S4, S5): prozirno plavkasto tijelo vode od dna do waterLevel, povrsina sa odsjajem i svijetla linija
-// nivoa na zidovima posude. Iznad je zrak (u simulaciji poklopac, SimConfig::waterLevel).
+// Voda do nivoa (S4, S5): staklena posuda (akvarij) na stolu, napunjena do waterLevel. Bistra, blago tirkizna voda,
+// tanki zidovi stakla sa odsjajem, povrsina sa odsjajem i meniskus (tamnija linija nivoa na staklu). Iznad je zrak (u
+// simulaciji poklopac, SimConfig::waterLevel). Ivice stakla su okvir kutije (buildBox, boja iz SceneStyle).
 void Viewer::Impl::buildWater()
 {
     const double L = style.waterLevel;
     if (!(L > 0.0)) return;
-    ren->UseDepthPeelingForVolumesOn();   // tinta u prozirnoj vodi: volumen i providna povrs u ispravnom redoslijedu
-    vtkNew<vtkCubeSource> body;
-    body->SetBounds(0.0, 1.0, 0.0, 1.0, 0.0, L);
-    vtkNew<vtkPolyDataMapper> bm;
-    bm->SetInputConnection(body->GetOutputPort());
-    vtkNew<vtkActor> ba;
-    ba->SetMapper(bm);
-    ba->GetProperty()->SetColor(0.30, 0.55, 0.85);
-    ba->GetProperty()->SetOpacity(0.10);
-    ba->PickableOff();
-    ren->AddActor(ba);
+    ren->UseDepthPeelingForVolumesOn();   // tinta u prozirnoj vodi: volumen i providne povrsi u ispravnom redoslijedu
+    auto addCube = [&](double x0, double x1, double y0, double y1, double z0, double z1, double r, double g, double b,
+                       double opacity, double specular) {
+        vtkNew<vtkCubeSource> cube;
+        cube->SetBounds(x0, x1, y0, y1, z0, z1);
+        vtkNew<vtkPolyDataMapper> m;
+        m->SetInputConnection(cube->GetOutputPort());
+        vtkNew<vtkActor> a;
+        a->SetMapper(m);
+        a->GetProperty()->SetColor(r, g, b);
+        a->GetProperty()->SetOpacity(opacity);
+        a->GetProperty()->SetAmbient(0.55);
+        a->GetProperty()->SetDiffuse(0.45);
+        a->GetProperty()->SetSpecular(specular);
+        a->GetProperty()->SetSpecularPower(60);
+        a->PickableOff();
+        ren->AddActor(a);
+    };
+
+    // blaga sjena ispod posude (bez ploce stola: njena ivica bi presjekla svijetli gradijent pozadine)
+    vtkNew<vtkPlaneSource> shadow;
+    shadow->SetOrigin(-0.05, -0.03, -0.011);
+    shadow->SetPoint1(1.07, -0.03, -0.011);
+    shadow->SetPoint2(-0.05, 1.09, -0.011);
+    vtkNew<vtkPolyDataMapper> shm;
+    shm->SetInputConnection(shadow->GetOutputPort());
+    vtkNew<vtkActor> sha;
+    sha->SetMapper(shm);
+    sha->GetProperty()->SetColor(0.55, 0.58, 0.60);
+    sha->GetProperty()->SetOpacity(0.35);
+    sha->GetProperty()->LightingOff();
+    sha->PickableOff();
+    ren->AddActor(sha);
+
+    // dno posude (debelo staklo) i zidovi stakla (tanki, providni, sa odsjajem)
+    const double t = 0.012;
+    addCube(-t, 1.0 + t, -t, 1.0 + t, -t, 0.0, 0.70, 0.85, 0.83, 0.30, 0.6);
+    addCube(-t, 0.0, -t, 1.0 + t, 0.0, 1.0, 0.80, 0.93, 0.92, 0.10, 0.9);
+    addCube(1.0, 1.0 + t, -t, 1.0 + t, 0.0, 1.0, 0.80, 0.93, 0.92, 0.10, 0.9);
+    addCube(0.0, 1.0, -t, 0.0, 0.0, 1.0, 0.80, 0.93, 0.92, 0.08, 0.9);
+    addCube(0.0, 1.0, 1.0, 1.0 + t, 0.0, 1.0, 0.80, 0.93, 0.92, 0.10, 0.9);
+
+    // voda: bistra, blago tirkizna (na svijetloj pozadini se vidi kao tonirano staklo)
+    addCube(0.0, 1.0, 0.0, 1.0, 0.0, L, 0.66, 0.87, 0.92, 0.11, 0.0);
 
     vtkNew<vtkPlaneSource> surface;
     surface->SetOrigin(0.0, 0.0, L);
@@ -503,23 +542,25 @@ void Viewer::Impl::buildWater()
     sm->SetInputConnection(surface->GetOutputPort());
     vtkNew<vtkActor> sa;
     sa->SetMapper(sm);
-    sa->GetProperty()->SetColor(0.55, 0.78, 1.0);
-    sa->GetProperty()->SetOpacity(0.22);
-    sa->GetProperty()->SetSpecular(0.8);
-    sa->GetProperty()->SetSpecularPower(40);
+    sa->GetProperty()->SetColor(0.78, 0.92, 0.96);
+    sa->GetProperty()->SetOpacity(0.40);
+    sa->GetProperty()->SetAmbient(0.5);
+    sa->GetProperty()->SetDiffuse(0.4);
+    sa->GetProperty()->SetSpecular(1.0);
+    sa->GetProperty()->SetSpecularPower(80);
     sa->PickableOff();
     ren->AddActor(sa);
 
-    vtkNew<vtkOutlineSource> line;   // linija nivoa vode na zidovima
+    vtkNew<vtkOutlineSource> line;   // meniskus: linija nivoa vode na staklu
     line->SetBounds(0.0, 1.0, 0.0, 1.0, L, L);
     vtkNew<vtkPolyDataMapper> lm;
     lm->SetInputConnection(line->GetOutputPort());
     vtkNew<vtkActor> la;
     la->SetMapper(lm);
-    la->GetProperty()->SetColor(0.55, 0.80, 1.0);
+    la->GetProperty()->SetColor(0.30, 0.55, 0.62);
     la->GetProperty()->SetOpacity(0.95);
     la->GetProperty()->LightingOff();
-    la->GetProperty()->SetLineWidth(1.5);
+    la->GetProperty()->SetLineWidth(2.0);
     la->PickableOff();
     ren->AddActor(la);
 }
@@ -559,6 +600,7 @@ void Viewer::Impl::buildBox()
     boxActor->GetProperty()->SetColor(style.boxColor[0], style.boxColor[1], style.boxColor[2]);
     boxActor->GetProperty()->SetOpacity(style.boxOpacity);
     boxActor->GetProperty()->LightingOff();
+    if (style.waterLevel > 0.0) boxActor->GetProperty()->SetLineWidth(2.5);   // ivice stakla posude
     boxActor->SetVisibility(opt.box || style.showBox ? 1 : 0);
     ren->AddActor(boxActor);
 }

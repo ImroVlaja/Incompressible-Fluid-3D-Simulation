@@ -214,8 +214,9 @@ SimConfig makeScenario(ScenarioId id, int n) {
             cfg.exportEvery = 4;
             cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
             cfg.scalarAdvection   = AdvectionScheme::MacCormack;
-            // eps = 8 zadrzava prsten uredan do dna; 16 ga lomi, ali tinta postaje zrnasta (64^3).
-            cfg.vorticityEps      = 12.0f;
+            // Slab vorticity confinement: jak (8-16) kovitla tintu kao dim u oblak; sa 4 ostaje uredan vrtlozni prsten
+            // sa tankim repom, kao prava kap tinte (prsten se na dnu rasiri u krug).
+            cfg.vorticityEps      = 4.0f;
             cfg.conserveScalarMass = true;
             auto& gs = cfg.gaussian;
             gs.enabled        = true;
@@ -225,10 +226,11 @@ SimConfig makeScenario(ScenarioId id, int n) {
             gs.cx = 0.52;
             gs.cy = 0.49;
             gs.cz = 0.74;
-            gs.sigma          = 0.05f;
-            gs.smokeRate      = 10.0f;
-            gs.inflowSpeed    = -0.6f;
-            gs.noiseAmplitude = 0.2f;
+            // mala, gusta kap koja brzo udje u vodu (jaci, kompaktniji prsten)
+            gs.sigma          = 0.035f;
+            gs.smokeRate      = 20.0f;
+            gs.inflowSpeed    = -1.0f;
+            gs.noiseAmplitude = 0.35f;
             gs.activeUntil    = 0.2f;
             gs.seed           = 5;
             cfg.source = Sphere{gs.cx, gs.cy, gs.cz, 3.0 * gs.sigma};
@@ -551,7 +553,7 @@ SimConfig makeScenario(ScenarioId id, int n) {
     return cfg;
 }
 
-// Uzroci "glatke cijevi" i sta pomaze su opisani u docs/pregled_uradjenog.md.
+// Uzroci "glatke cijevi" i sta pomaze su opisani u docs/scenariji.md.
 void applyVizSettings(SimConfig& cfg) {
     if (cfg.vizOnly) return;   // S5 vec ima svoja podesavanja
     cfg.steps = 800;   // 4 s: dim stigne do plafona, rasiri se i spusti niz zidove

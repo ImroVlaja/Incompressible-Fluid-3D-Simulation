@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="bs">
+<head>
+<meta charset="utf-8">
+<title>P10 – 3D simulacija nekompresibilnog fluida: izvještaj</title>
+<!-- Izvor za docs/P10_Izvjestaj.pdf. PDF: dvoklik na napravi_pdf.bat (u ovom folderu), ili rucno iz root foldera repoa:
+     "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless --no-pdf-header-footer
+       --print-to-pdf="docs\P10_Izvjestaj.pdf" "docs\izvjestaj\izvjestaj.html"
+     Brojevi su iz bench/results/summary.md (analysis/analyze.py). -->
+<style>
+  @page { size: A4; margin: 18mm 17mm 18mm 17mm; }
+  body { font-family: "Segoe UI", Calibri, Arial, sans-serif; font-size: 10.5pt; line-height: 1.45; color: #1d2330; }
+  h1 { font-size: 22pt; margin: 0 0 4pt; color: #14213d; }
+  h2 { font-size: 14pt; margin: 18pt 0 6pt; padding-bottom: 3pt; border-bottom: 2px solid #2b6cb0; color: #14213d; page-break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 12pt 0 4pt; color: #2b4a7a; page-break-after: avoid; }
+  p { margin: 4pt 0 6pt; }
+  table { border-collapse: collapse; width: 100%; margin: 6pt 0 10pt; font-size: 9.5pt; page-break-inside: avoid; }
+  th, td { border: 1px solid #c9d2e0; padding: 3pt 6pt; text-align: left; vertical-align: top; }
+  th { background: #e8eef7; }
+  td.n, th.n { text-align: right; }
+  code { font-family: Consolas, monospace; font-size: 9pt; background: #f1f4f9; padding: 0 2pt; }
+  .sub { color: #56627a; font-size: 11pt; margin-bottom: 14pt; }
+  .box { border-left: 4px solid #2b6cb0; background: #f3f7fc; padding: 6pt 10pt; margin: 8pt 0; }
+  .ok { color: #1f7a3a; font-weight: 600; } .no { color: #b03a2e; font-weight: 600; } .wait { color: #9a6b00; font-weight: 600; }
+  figure { margin: 8pt 0; text-align: center; page-break-inside: avoid; }
+  figure img { max-width: 100%; }
+  figcaption { font-size: 9pt; color: #56627a; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6pt; }
+  .grid figure { margin: 0; } .grid img { width: 100%; height: 120pt; object-fit: cover; border: 1px solid #c9d2e0; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8pt; }
+  .pb { page-break-before: always; }
+  ul { margin: 2pt 0 6pt 16pt; padding: 0; } li { margin: 1pt 0; }
+</style>
+</head>
+<body>
+
+<h1>P10: 3D simulacija nekompresibilnog fluida</h1>
+<div class="sub">Paralelni računarski sistemi · izvještaj o serijskoj i CPU-paralelnoj (OpenMP) implementaciji · decembar 2026.<br>
+Sljedeća faza: GPU implementacija (poglavlje 7).</div>
+
+<div class="box">
+<b>Ukratko.</b> Napisali smo 3D simulaciju dima i boje u vodi po metodi <i>Stable Fluids</i> na MAC mreži N³ (N = 32–128),
+sa serijskom i OpenMP verzijom istog koda. OpenMP verzija je <b>bit-identična serijskoj</b> i sa 12 niti (6 jezgara + SMT) je
+<b>5,1–5,3× brža</b> (N = 64 i 128). Najveći dio vremena je advekcija (45–65 %), a ne pritisak, pa hipoteza H2 nije potvrđena.
+Efikasnost sa 12 niti je samo 0,42–0,44, jer su petlje ograničene memorijskom propusnošću (H3 potvrđena). Crveno-crni SOR uz isto vrijeme daje ~9× manju divergenciju od Jacobija (H5 potvrđena). Uz to smo napravili program
+<code>fluid_app</code> koji računa i odmah prikazuje simulaciju (VTK), sa 14 scenarija.
+</div>
+
+<h2>1. Cilj</h2>
+<ul>
+  <li>Implementirati simulaciju nekompresibilnog, neviskoznog fluida (Eulerove jednačine) u 3D kutiji sa zidovima,
+      preprekama, uzgonom i temperaturom (scenariji S1–S4 iz specifikacije).</li>
+  <li>Napraviti tri implementacije istog algoritma: serijsku (referenca), paralelnu na CPU-u (OpenMP) i na GPU-u,
+      sa istim rezultatom (ili dokumentovanom razlikom) i istim komandnim interfejsom.</li>
+  <li>Mjeriti i objasniti gdje se troši vrijeme, kako verzije skaliraju i kada se paralelizacija isplati.</li>
+</ul>
+
+<h3>Hipoteze i eksperimenti</h3>
+<table>
+  <tr><th>Oznaka</th><th>Tvrdnja</th><th>Eksperiment</th></tr>
+  <tr><td>H1</td><td>Paralelne verzije daju isti rezultat kao serijska (rel. L2 &lt; 10<sup>-6</sup>).</td><td>E1: polja poslije 1, 10, 200 koraka</td></tr>
+  <tr><td>H2</td><td>Rješavanje pritiska je najskuplja faza koraka.</td><td>E2: udio faza u vremenu koraka</td></tr>
+  <tr><td>H3</td><td>CPU skaliranje je ograničeno memorijskom propusnošću (efikasnost pada sa brojem niti).</td><td>E3: ubrzanje i efikasnost; E5: raspored petlji</td></tr>
+  <tr><td>H4</td><td>GPU je brži od najbolje OpenMP verzije tek za dovoljno velike mreže.</td><td>E4: vrijeme i propusnost u zavisnosti od N</td></tr>
+  <tr><td>H5</td><td>Crveno-crni Gauss–Seidel/SOR konvergira brže od Jacobija (za isto vrijeme manja divergencija).</td><td>E6: poređenje rješavača</td></tr>
+</table>
+
+<h2>2. Metoda</h2>
+<p>Jedan vremenski korak (Δt fiksan) ima faze koje mjerimo odvojeno:</p>
+<table>
+  <tr><th>Faza</th><th>Šta radi</th><th>Oblik računa</th></tr>
+  <tr><td>0 Izvor</td><td>dodaje dim c i temperaturu θ (kugla ili Gaussov izvor)</td><td>lokalno, mali dio mreže</td></tr>
+  <tr><td>1 Advekcija</td><td>semi-Lagrange: trag unazad i trilinearna interpolacija (brzina, c, θ); uz <code>--viz</code> MacCormack sa limiterom</td><td>nepravilan pristup memoriji (gather)</td></tr>
+  <tr><td>2 Sile</td><td>uzgon f<sub>z</sub> = −αc + βθ, hlađenje, vorticity confinement</td><td>šablon po ćeliji</td></tr>
+  <tr><td>3 Granice</td><td>nulta normalna brzina na zidovima i preprekama (udjeli otvorenosti stranica)</td><td>po stranici</td></tr>
+  <tr><td>4 Divergencija</td><td>∇·u po ćeliji MAC mreže</td><td>šablon od 7 tačaka</td></tr>
+  <tr><td>5 Pritisak</td><td>Poissonova jednačina: Jacobi (K = 80) ili crveno-crni SOR (ω = 1,8, K = 30)</td><td>K prolaza po mreži, globalna sinhronizacija</td></tr>
+  <tr><td>6 Projekcija</td><td>u ← u − Δt/ρ ∇p, polje postaje bez divergencije</td><td>po stranici</td></tr>
+  <tr><td>7 Dijagnostika</td><td>max |∇·u|, CFL, NaN, količina dima (svakih 10 koraka, mjeri se posebno)</td><td>redukcije</td></tr>
+</table>
+<p>Brzine su na stranicama ćelija (MAC mreža), skalarna polja u centrima. Gauss–Seidel „u mjestu“ iz Stamovog koda ima
+zavisnost između susjednih ćelija i ne može se direktno paralelizovati, pa koristimo Jacobi sa dva bafera ili crveno-crni
+raspored (sve ćelije jedne boje su međusobno nezavisne). Glavna verzija za mjerenja je crveno-crni SOR.</p>
+
+<h2>3. Implementacija</h2>
+<h3>Serijska verzija (referenca)</h3>
+<ul>
+  <li>C++17, CMake, MSVC 2022; solver je podijeljen po fazama (<code>Advection.cpp</code>, <code>Pressure.cpp</code>,
+      <code>Forces.cpp</code>, <code>Source.cpp</code>, <code>FluidSolver.cpp</code>), polja su jednodimenzionalni nizovi.</li>
+  <li>Prepreke: kugla (S2) i proizvoljne zatvorene mreže (STL/OBJ) vokselizovane u udjele otvorenosti stranica, pa
+      ista putanja koda radi za kutiju, kuglu i složene modele.</li>
+  <li>Bez nasumičnosti (<code>std::random</code>): šum izvora je hash od (i, j, k, korak), pa je svaki rezultat ponovljiv.</li>
+  <li>Testovi: GoogleTest (oko 170 testova: konzervacija mase, simetrija S1/S4, divergencija poslije projekcije, prepreke, izvoz).</li>
+</ul>
+<h3>OpenMP verzija</h3>
+<ul>
+  <li>Isti kod; <code>--impl omp --threads T --schedule static|dynamic</code>. Petlje po k-slojevima su paralelne
+      (<code>#pragma omp parallel for schedule(runtime) if(omp_)</code>), pa je <code>--impl serial</code> isti kod u jednoj niti.</li>
+  <li>Sume (srednja vrijednost pritiska, rezidual, količina dima) se računaju po slojevima i sabiraju uvijek istim
+      redoslijedom (<code>sumSlices</code>), pa rezultat ne zavisi od broja niti: <b>OpenMP je bit-identičan serijskoj verziji</b>
+      (test za 15 scenarija i konfiguracija).</li>
+  <li>Crveno-crni SOR: dvije poluiteracije sa barijerom između boja.</li>
+  <li>Vektorizacija: Release build sa <code>/arch:AVX2</code> i prilagođene unutrašnje petlje (commit „Vektorizacija i
+      benchmark“); mjerenja ispod su napravljena prije uključivanja AVX2 i treba ih ponoviti sa tim buildom.</li>
+</ul>
+<h3>Mjerni alati</h3>
+<p><code>bench/run_benchmarks.py</code> pokreće matricu E1–E5 (10 koraka zagrijavanja, 200 mjerenih, 10 ponavljanja,
+medijana i raspon), dodaje redove u CSV sa podacima o mašini, kompajleru i commitu; <code>analysis/analyze.py</code> pravi
+tabele, grafike i status hipoteza (<code>bench/results/summary.md</code>).</p>
+
+<h2 class="pb">4. Rezultati mjerenja</h2>
+<p>Mašina: AMD Ryzen 5 5600H (6 jezgara / 12 niti), 31 GB RAM, Windows, MSVC Release (<code>/O2</code>), crveno-crni SOR,
+scenarij S1. Vrijeme koraka obuhvata faze 0–6. OpenMP rezultati su za <b>12 niti</b> (sve logičke jezgre, raspored <code>dynamic</code>).</p>
+
+<h3>Vrijeme po koraku i ubrzanje (OpenMP, 12 niti, dynamic)</h3>
+<table>
+  <tr><th class="n">N</th><th class="n">ćelija</th><th class="n">serijska [ms]</th><th class="n">OpenMP 12 niti [ms]</th><th class="n">ubrzanje</th><th class="n">efikasnost</th><th class="n">Mćelija/s</th></tr>
+  <tr><td class="n">32</td><td class="n">32 768</td><td class="n">24,3</td><td class="n">4,3</td><td class="n">5,65×</td><td class="n">0,47</td><td class="n">7,6</td></tr>
+  <tr><td class="n">64</td><td class="n">262 144</td><td class="n">146,8</td><td class="n">29,1</td><td class="n"><b>5,05×</b></td><td class="n">0,42</td><td class="n">9,0</td></tr>
+  <tr><td class="n">96</td><td class="n">884 736</td><td class="n">468,3</td><td class="n">77,7</td><td class="n">6,03×</td><td class="n">0,50</td><td class="n">11,4</td></tr>
+  <tr><td class="n">128</td><td class="n">2 097 152</td><td class="n">1108,6</td><td class="n">209,5</td><td class="n"><b>5,29×</b></td><td class="n">0,44</td><td class="n">10,0</td></tr>
+</table>
+<p>Medijana 10 ponavljanja po 200 koraka (N = 32: 1000 koraka). <code>dynamic</code> raspored je sa 12 niti 2–7 % brži od
+<code>static</code> (E5).</p>
+
+<div class="two">
+  <figure><img src="../../bench/results/plots/IMRANLAPTOP/E3_ubrzanje_efikasnost.png"><figcaption>E3: ubrzanje i efikasnost po broju niti (N = 64 i 128)</figcaption></figure>
+  <figure><img src="../../bench/results/plots/IMRANLAPTOP/E2_udio_faza_S1.png"><figcaption>E2: udio faza u vremenu koraka, S1</figcaption></figure>
+</div>
+
+<h3>Skaliranje (E3, static)</h3>
+<table>
+  <tr><th class="n">niti</th><th class="n">1</th><th class="n">2</th><th class="n">4</th><th class="n">6</th><th class="n">8</th><th class="n">12</th></tr>
+  <tr><td>ubrzanje N = 64</td><td class="n">1,00</td><td class="n">1,86</td><td class="n">3,57</td><td class="n">4,72</td><td class="n">4,35</td><td class="n">4,72</td></tr>
+  <tr><td>efikasnost N = 64</td><td class="n">1,00</td><td class="n">0,93</td><td class="n">0,89</td><td class="n">0,79</td><td class="n">0,54</td><td class="n">0,39</td></tr>
+  <tr><td>ubrzanje N = 128</td><td class="n">1,00</td><td class="n">1,94</td><td class="n">3,68</td><td class="n">4,62</td><td class="n">4,27</td><td class="n">5,11</td></tr>
+  <tr><td>efikasnost N = 128</td><td class="n">1,00</td><td class="n">0,97</td><td class="n">0,92</td><td class="n">0,77</td><td class="n">0,53</td><td class="n">0,43</td></tr>
+</table>
+<p>Do 4 niti skaliranje je skoro linearno. Sa 12 niti (6 fizičkih jezgara, svaka sa dvije SMT niti) ubrzanje je
+4,7–5,1× (static), odnosno 5,05–5,29× (dynamic): druga nit na istoj jezgri donosi malo, jer obje čekaju na istu
+memoriju. <code>dynamic</code> pomaže jer ćelije sa dimom (MacCormack, preskakanje praznih ćelija) nisu ravnomjerno
+raspoređene po slojevima.</p>
+
+<h3>Jacobi i crveno-crni SOR (E6)</h3>
+<p>Mašina: Intel i5-9500 (6 jezgara), S1, N = 64, OpenMP 6 niti. Mjeri se koliko dobro rješavač ukloni divergenciju za
+isto vrijeme i koliko iteracija treba do relativnog reziduala 10<sup>-3</sup> (<code>--tol</code>).</p>
+<table>
+  <tr><th>rješavač</th><th class="n">vrijeme pritiska, 200 koraka</th><th class="n">max |∇·u| poslije 200 koraka</th><th class="n">iteracija do reziduala 10<sup>-3</sup></th><th class="n">ms/korak uz <code>--tol</code></th></tr>
+  <tr><td>Jacobi, K = 80</td><td class="n">2,86 s</td><td class="n">5,9·10<sup>-3</sup></td><td class="n">&gt; 5000 (ostane 1,2·10<sup>-2</sup>)</td><td class="n">6076</td></tr>
+  <tr><td>crveno-crni SOR, ω = 1,8, K = 30</td><td class="n">2,84 s</td><td class="n"><b>6,7·10<sup>-4</sup></b></td><td class="n"><b>424</b></td><td class="n"><b>762</b></td></tr>
+</table>
+<p>Za isto vrijeme crveno-crni SOR ostavlja ~9× manju divergenciju, a do zadane tačnosti stiže sa preko 12× manje
+iteracija (8× kraće vrijeme koraka). Zato je crveno-crni glavni rješavač i za GPU verziju.</p>
+
+<h3>Udio faza (E2)</h3>
+<table>
+  <tr><th>konfiguracija</th><th class="n">advekcija</th><th class="n">sile</th><th class="n">pritisak</th><th class="n">ostalo</th></tr>
+  <tr><td>serijska, N = 64</td><td class="n">65,9 %</td><td class="n">11,0 %</td><td class="n">21,5 %</td><td class="n">1,6 %</td></tr>
+  <tr><td>serijska, N = 128</td><td class="n">62,6 %</td><td class="n">11,7 %</td><td class="n">23,9 %</td><td class="n">1,8 %</td></tr>
+  <tr><td>OpenMP 12 niti, N = 128</td><td class="n">45,4 %</td><td class="n">11,8 %</td><td class="n">39,5 %</td><td class="n">3,3 %</td></tr>
+</table>
+<p>Uz crveno-crni SOR (K = 30) pritisak više nije usko grlo; advekcija dominira. Advekcija se paralelizuje bolje od
+pritiska (više računa po bajtu, nema sinhronizacije između iteracija), pa sa više niti udio pritiska raste.</p>
+
+<figure><img src="../../bench/results/plots/IMRANLAPTOP/E4_vrijeme_i_propusnost_od_N.png" style="max-width:80%"><figcaption>E4: vrijeme koraka i propusnost u zavisnosti od N (GPU kriva dolazi u sljedećoj fazi)</figcaption></figure>
+
+<h2>5. Status hipoteza</h2>
+<table>
+  <tr><th>Hipoteza</th><th>Status</th><th>Na čemu se vidi</th></tr>
+  <tr><td>H1 tačnost</td><td class="ok">potvrđena za OpenMP</td><td>rel. L2 razlika OpenMP – serijska = 0 (bit-identično) poslije 200 koraka; GPU tek slijedi</td></tr>
+  <tr><td>H2 pritisak je usko grlo</td><td class="no">nije potvrđena</td><td>pritisak 21–24 % (serijska), 40 % (OpenMP 12 niti, N = 128); advekcija 45–66 %</td></tr>
+  <tr><td>H3 skaliranje ograničeno memorijom</td><td class="ok">potvrđena</td><td>12 niti: ubrzanje 5,05× (N = 64) i 5,29× (N = 128), efikasnost 0,42–0,44; do 4 niti skoro linearno</td></tr>
+  <tr><td>H4 GPU vs CPU</td><td class="wait">čeka GPU</td><td>poređenje sa najboljom OpenMP konfiguracijom (tabela u pogl. 4)</td></tr>
+  <tr><td>H5 Jacobi vs crveno-crni</td><td class="ok">potvrđena</td><td>E6: za isto vrijeme ~9× manja divergencija (6,7·10<sup>-4</sup> prema 5,9·10<sup>-3</sup>); rezidual 10<sup>-3</sup> za 424 iteracije, Jacobi ni za 5000</td></tr>
+</table>
+
+<h2 class="pb">6. Prikaz: fluid_app i scenariji</h2>
+<p>Simulacija i prikaz su u jednom programu: <code>fluid_app</code> računa u svojoj niti, prozor
+odmah prikazuje najnoviji frame, a kad račun završi pušta animaciju (play/pauza, slider, kamere, snimak PNG/GIF/AVI).
+Crta se bibliotekom VTK (isti volumni prikaz kao ParaView). Izvoz <code>.vti/.pvd</code> za ParaView i dalje postoji.
+Scenariji S5–S14 služe samo za prikaz i ne mijenjaju mjerenja.</p>
+<figure><img src="../img/primjeri/S12_zmaj_animacija.png" style="max-width:85%;border:1px solid #c9d2e0"><figcaption>S12 animirani zmaj: model se kreće (animacija napada dahom), izvor vatre i dima prati usta, a mreža prepreke se u simulaciji mijenja svaki korak; vatra se hladi i prelazi u sivi dim</figcaption></figure>
+<div class="grid">
+  <figure><img src="../img/primjeri/S5_tinta.png"><figcaption>S5 kap tinte u vodi (vrtložni prsten)</figcaption></figure>
+  <figure><img src="../img/primjeri/S10_zmaj.png"><figcaption>S10 zmaj: vatra prelazi u dim</figcaption></figure>
+  <figure><img src="../img/kamp_S7.png"><figcaption>S7 logorska vatra noću, vjetar</figcaption></figure>
+  <figure><img src="../img/primjeri/S13_aerotunel.png"><figcaption>S13 aerotunel: Kármánova staza, St = 0,18 (eksp. ≈ 0,2)</figcaption></figure>
+  <figure><img src="../img/primjeri/S14_crtanje.png"><figcaption>S14 crtanje dimom mišem</figcaption></figure>
+  <figure><img src="../img/kamp_S8.png"><figcaption>S8 vatra tinja: težak dim uz tlo</figcaption></figure>
+</div>
+<p>S13 služi i kao provjera fizike: izmjereni Strouhalov broj iza stuba je 0,18 prema eksperimentalnom ≈ 0,2
+(razlika zbog rezolucije 6,4 ćelije po prečniku i blokade zidova).</p>
+
+<h2>7. Zaključak i sljedeći korak (GPU)</h2>
+<ul>
+  <li>Serijska i OpenMP verzija su gotove, testirane i daju identične rezultate; OpenMP sa 12 niti donosi 5,1–5,3×.</li>
+  <li>Algoritam je ograničen memorijom: svaka faza čita i piše cijela polja sa malo računa po bajtu. Zato je dobitak od
+      SMT niti mali, a od GPU-a očekujemo ubrzanje približno jednako omjeru memorijskih propusnosti.</li>
+  <li><b>GPU plan:</b> jedan kernel po fazi (jedna nit po ćeliji ili stranici), sva polja stalno u memoriji grafičke
+      kartice, ping-pong baferi za advekciju i Jacobi, dva kernela po iteraciji za crveno-crni, redukcije za sume.
+      Prenos na CPU samo za prikaz/izvoz i mjeri se posebno. Isti CLI: <code>--impl gpu --wg 8x8x4</code>.</li>
+  <li><b>Očekivanje (H4):</b> RTX 3060 Laptop (~336 GB/s) prema Ryzen 5 5600H (~40–50 GB/s): GPU ~5–8× brži od najbolje
+      OpenMP verzije za N = 128, manje ili nimalo za N = 32 (premalo posla po pokretanju kernela).</li>
+  <li>Prije predaje: ponoviti mjerenja na čistom commitu sa AVX2 buildom na oba računara.</li>
+</ul>
+
+<h3>Literatura (izbor)</h3>
+<p style="font-size:9.5pt">J. Stam, <i>Stable Fluids</i>, SIGGRAPH 1999 · J. Stam, <i>Real-Time Fluid Dynamics for Games</i>, GDC 2003 ·
+R. Fedkiw, J. Stam, H. W. Jensen, <i>Visual Simulation of Smoke</i>, SIGGRAPH 2001 · R. Bridson, M. Müller-Fischer,
+<i>Fluid Simulation</i>, SIGGRAPH 2007 Course Notes · A. McAdams i dr., <i>A Parallel Multigrid Poisson Solver for Fluids
+Simulation on Large Grids</i>, SCA 2010 · M. Harris, <i>Fast Fluid Dynamics Simulation on the GPU</i>, GPU Gems 2004 ·
+K. Datta i dr., <i>Stencil Computation Optimization and Auto-tuning on State-of-the-Art Multicore Architectures</i>, SC 2008 ·
+V. W. Lee i dr., <i>Debunking the 100X GPU vs. CPU Myth</i>, ISCA 2010. Potpun spisak: <code>docs/literatura.md</code>.</p>
+
+</body>
+</html>

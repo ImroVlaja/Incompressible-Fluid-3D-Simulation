@@ -33,7 +33,7 @@ struct ExportFields {
 
 struct VtiWriteOptions {
     VtkEncoding  encoding = VtkEncoding::Raw;
-    int          zlibLevel = 1;   // 1 = najbrza kompresija (vidi benchmark u EXPORT.md)
+    int          zlibLevel = 1;   // 1 = najbrza kompresija (vidi benchmark u docs/prikaz_i_izvoz.md)
     ExportFields fields;
 };
 

@@ -1,4 +1,8 @@
-# Izvori - P10: 3D simulacija nekompresibilnog fluida
+# Literatura i javne implementacije
+
+Radovi su u podfolderima `docs/1 …`, `docs/2 …`, `docs/3 …`.
+
+## Radovi
 
 Ovdje su naučni radovi na kojima se zasniva projekat. Izabrano je **10 radova** u tri grupe – samo oni iz kojih zaista nešto koristimo. Za svaki rad piše **zašto je izabran**, **šta je u njemu bitno za nas** i **šta ne preuzimamo**.
 
@@ -10,9 +14,9 @@ Ovdje su naučni radovi na kojima se zasniva projekat. Izabrano je **10 radova**
 
 ---
 
-## 1 Osnova algoritma - Stable Fluids
+### 1 Osnova algoritma - Stable Fluids
 
-### 1.1 *Stable Fluids* - J. Stam, SIGGRAPH 1999
+#### 1.1 *Stable Fluids* - J. Stam, SIGGRAPH 1999
 PDF: https://pages.cs.wisc.edu/~chaol/data/cs777/stam-stable_fluids.pdf
 (rezervni link: https://cgweb.informatik.uni-freiburg.de/intern/seminar/gridFluids_StableFluids.pdf)
 
@@ -20,7 +24,7 @@ PDF: https://pages.cs.wisc.edu/~chaol/data/cs777/stam-stable_fluids.pdf
 - **Bitno za nas:** semi-Lagrangeova advekcija (praćenje unazad + interpolacija) i projekcija brzine pomoću pritiska. Metoda je stabilna za bilo koji vremenski korak, pa sve tri implementacije mogu koristiti isti fiksni Δt.
 - **Ne preuzimamo:** rješavanje pritiska preko FFT-a, koje radi za periodične granice. Mi imamo zatvorenu kutiju sa zidovima, pa koristimo iterativni rješavač.
 
-### 1.2 *Real-Time Fluid Dynamics for Games* – J. Stam, GDC 2003
+#### 1.2 *Real-Time Fluid Dynamics for Games* – J. Stam, GDC 2003
 PDF: https://cg.informatik.uni-freiburg.de/intern/seminar/gridFluids_StableFluidsImplementation.pdf
 
 - **Zašto:** ista metoda kao 1.1, ali objašnjena jednostavno i s **kompletnim C kodom** (oko 100 linija). Ovo je praktična verzija „Stable Fluids“ – najbolje mjesto za početak čitanja.
@@ -31,7 +35,7 @@ PDF: https://cg.informatik.uni-freiburg.de/intern/seminar/gridFluids_StableFluid
   - rad kaže da je prelazak u 3D direktan i da se prepreke mogu dodati Boolean mrežom (naš scenarij S2).
 - **Važna razlika (dobra tema za prezentaciju):** Stam pritisak računa **Gauss–Seidelom koji piše u isti niz iz kojeg čita** (20 iteracija). Takva petlja ima zavisnost između ćelija i ne može se direktno paralelizovati. Zato mi koristimo **Jacobi s dva bafera** (ili crveno-crni Gauss–Seidel). Stam također čuva sve na centrima ćelija; mi koristimo MAC mrežu (rad 2.1).
 
-### 1.3 *Visual Simulation of Smoke* – R. Fedkiw, J. Stam, H. W. Jensen, SIGGRAPH 2001
+#### 1.3 *Visual Simulation of Smoke* – R. Fedkiw, J. Stam, H. W. Jensen, SIGGRAPH 2001
 PDF: https://cs237d.stanford.edu/smoke.pdf
 
 - **Zašto:** model dima na kojem se zasnivaju scenariji S1–S3.
@@ -40,9 +44,9 @@ PDF: https://cs237d.stanford.edu/smoke.pdf
 
 ---
 
-## 2 Pritisak i numerika
+### 2 Pritisak i numerika
 
-### 2.1 *Fluid Simulation - SIGGRAPH 2007 Course Notes* - R. Bridson, M. Müller-Fischer
+#### 2.1 *Fluid Simulation - SIGGRAPH 2007 Course Notes* - R. Bridson, M. Müller-Fischer
 PDF: https://www.cs.ubc.ca/~rbridson/fluidsimulation/fluids_notes.pdf
 
 - **Zašto:** besplatna verzija gradiva iz Bridsonove knjige *Fluid Simulation for Computer Graphics*. Najjasnije objašnjenje svakog koraka i najbolji vodič za pisanje koda.
@@ -54,7 +58,7 @@ PDF: https://www.cs.ubc.ca/~rbridson/fluidsimulation/fluids_notes.pdf
   - **pogl. 5:** dim.
 
 
-### 2.2 *A Parallel Multigrid Poisson Solver for Fluids Simulation on Large Grids* – A. McAdams, E. Sifakis, J. Teran, SCA 2010
+#### 2.2 *A Parallel Multigrid Poisson Solver for Fluids Simulation on Large Grids* – A. McAdams, E. Sifakis, J. Teran, SCA 2010
 PDF: https://www.math.ucdavis.edu/~jteran/papers/MST10.pdf
 
 - **Zašto:** pokazuje da je **rješavanje pritiska najskuplji dio** simulacije na velikim mrežama i kako se paralelizuje na višejezgrenom procesoru. To je oslonac za hipotezu H2.
@@ -64,9 +68,9 @@ PDF: https://www.math.ucdavis.edu/~jteran/papers/MST10.pdf
 
 ---
 
-## 3 Paralelizacija CPU i GPU
+### 3 Paralelizacija CPU i GPU
 
-### 3.1 *Fast Fluid Dynamics Simulation on the GPU* - M. Harris, GPU Gems, pogl. 38 (2004)
+#### 3.1 *Fast Fluid Dynamics Simulation on the GPU* - M. Harris, GPU Gems, pogl. 38 (2004)
 PDF: https://cgweb.informatik.uni-freiburg.de/intern/seminar/gridFluids_GPU_Gems.pdf
 (službena HTML verzija: https://developer.nvidia.com/gpugems/GPUGems/gpugems_ch38.html)
 
@@ -79,7 +83,7 @@ PDF: https://cgweb.informatik.uni-freiburg.de/intern/seminar/gridFluids_GPU_Gems
   - Ovo je predložak za našu GPU implementaciju.
 - **Ne preuzimamo:** 2D i stari fragment shaderi (Cg). Mi prelazimo na 3D.
 
-### 3.2 *Stencil Computation Optimization and Auto-tuning on State-of-the-Art Multicore Architectures* - K. Datta i dr., SC 2008
+#### 3.2 *Stencil Computation Optimization and Auto-tuning on State-of-the-Art Multicore Architectures* - K. Datta i dr., SC 2008
 PDF: https://www.osti.gov/servlets/purl/1407060
 
 - **Zašto:** rad mjeri upravo naš najskuplji kernel - **3D šablon od 7 tačaka** (isti kao Jacobi za pritisak) - na više procesora i na GPU-u.
@@ -89,7 +93,7 @@ PDF: https://www.osti.gov/servlets/purl/1407060
   - kod GPU-a usko grlo može biti prenos preko PCIe sabirnice (zato mjerimo prenos posebno).
 
 
-### 3.3 *Debunking the 100X GPU vs. CPU Myth* - V. W. Lee i dr. (Intel), ISCA 2010
+#### 3.3 *Debunking the 100X GPU vs. CPU Myth* - V. W. Lee i dr. (Intel), ISCA 2010
 PDF: https://www.cs.umd.edu/class/fall2019/cmsc714/readings/Lee-GPU.pdf
 
 - **Zašto:** daje pravila za **pošteno poređenje CPU-a i GPU-a**, što je srž našeg eksperimenta E4 i hipoteze H4.
@@ -102,7 +106,7 @@ PDF: https://www.cs.umd.edu/class/fall2019/cmsc714/readings/Lee-GPU.pdf
 
 ---
 
-## Kako se izvori uklapaju u specifikaciju
+### Kako se izvori uklapaju u specifikaciju
 
 | Dio specifikacije | Izvori |
 |---|---|
@@ -116,3 +120,35 @@ PDF: https://www.cs.umd.edu/class/fall2019/cmsc714/readings/Lee-GPU.pdf
 | H4 – kada se GPU isplati, poređenje | 3.3, 3.2 |
 
 - Autorska prava na PDF-ove imaju autori i izdavači. Ako je repozitorij javan, sigurnije je u njemu čuvati samo ovaj README i skriptu za preuzimanje, a same PDF-ove držati lokalno (npr. dodati `*.pdf` u `.gitignore`).
+
+## Javne implementacije (za poređenje, kod se ne preuzima)
+
+Postojeće implementacije iste ili srodne metode („Stable Fluids“ / MAC mreža). Služe za poređenje strukture koda i rezultata. Kod se **ne preuzima** u naš projekat – mi pišemo vlastitu implementaciju.
+
+### 1. Ključne reference (3D, serijski / paralelni / GPU)
+
+| # | Repozitorij | Jezik / platforma | Zašto je koristan |
+|---|---|---|---|
+| 1 | [PeterZs/stable-fluids-](https://github.com/PeterZs/stable-fluids-) (fork; original: [Xayah-Hina/stable-fluids](https://github.com/Xayah-Hina/stable-fluids)) | C++, CUDA, CMake | Najbliže našoj specifikaciji: 3D „Stable Fluids“ na MAC mreži, s odvojenim CPU, paralelnim i CUDA backendom. README prati Stamov rad korak po korak (sila → advekcija → difuzija → projekcija), s teorijom uz svaki kernel. Koristi red-black Gauss-Seidel za difuziju i pritisak, što je dobra polazna tačka za paralelizaciju. |
+| 2 | [NiallHornFX/StableFluids3D-GL](https://github.com/NiallHornFX/StableFluids3D-GL) | C++, OpenMP, OpenGL | 3D „Stable Fluids“ na CPU-u, zasnovan na radovima Stama i Fedkiwa, sa semi-Lagrangeovom advekcijom, OpenMP-om i prikazom dima ray-marchingom. Repozitorij je arhiviran (samo za čitanje). |
+| 3 | [chrismile/cfd3d](https://github.com/chrismile/cfd3d) | C++, OpenMP, MPI, CUDA, OpenCL | 3D rješavač nekompresibilnih Navier-Stokesovih jednačina s četiri paralelna backenda i podesivom veličinom CUDA bloka. **Napomena:** teorijska podloga je Griebel et al., a ne Stam, pa metoda nije identična našoj. Koristi se za poređenje organizacije paralelnog koda i skaliranja, ne za algoritam. |
+| 4 | [OlesenJonas/Fluid-Sim](https://github.com/OlesenJonas/Fluid-Sim) | C++, OpenGL compute shaderi | 3D Eulerova simulacija na GPU-u: semi-Lagrangeova advekcija (Euler ili RK4, uz opcionu korekciju greške) i projekcija pomoću Jacobija ili red-black Gauss-Seidela. Koristan za poređenje dva rješavača pritiska. |
+
+### 2. Za učenje i provjeru ispravnosti
+
+| # | Repozitorij | Jezik / platforma | Zašto je koristan |
+|---|---|---|---|
+| 5 | [tunabrain/incremental-fluids](https://github.com/tunabrain/incremental-fluids) | C++ | Jednodatotečni Eulerovi rješavači na MAC mreži koji prate Bridsonovu knjigu, poredani od najjednostavnijeg do složenijih (bez matrica, bolja advekcija, konjugirani gradijenti, čvrste granice…). Dobar za provjeru serijske implementacije korak po korak. |
+| 6 | [cgurps/2DFluidSimulation](https://github.com/cgurps/2DFluidSimulation) | C++, OpenGL 4.3 compute shaderi | 2D, ali dobro dokumentirana GPU implementacija: MacCormack + RK4 advekcija, red-black Jacobi s pakiranjem vrijednosti u teksele i računanje CFL vremenskog koraka redukcijom na GPU-u. |
+| 7 | [bassicali/inkbox](https://github.com/bassicali/inkbox) | C++, OpenGL + GLSL, WebGL | Prepis Harrisovog GPU Gems poglavlja (izvor 3.1) u moderni OpenGL i GLSL, uz 2D i 3D verziju. Dobar primjer kako faze algoritma postaju shaderi. |
+
+### 3. Po potrebi
+
+- [CubbyFlow/CubbyFlow](https://github.com/CubbyFlow/CubbyFlow) – veliki simulacijski engine (C++17, OpenMP / TBB, CMake) sa smoke solverom zasnovanim na „Stable Fluids“. Koristan kao referenca za organizaciju koda; prevelik da bi se direktno pratio.
+- [EMEEEEMMMM/FluidSimulationRP](https://github.com/EMEEEEMMMM/FluidSimulationRP) – 3D „Stable Fluids“ na MAC mreži s FFT-om za periodične i Jacobijem za fiksne granice. Mali repozitorij (4 commita), a README navodi da je razvijen uz pomoć AI alata, pa ga koristiti samo za poređenje ideja (npr. FFT projekcija), ne kao pouzdanu referencu.
+
+### Ostalo
+
+- **Tutorijal korak po korak (MAC mreža, advekcija, projekcija):** https://alinen.github.io/posts/TutorialFluid.html – prati Bridsonove bilješke (izvor 2.1) i daje izračunate vrijednosti na maloj mreži, pa se vlastiti kod može provjeriti broj po broj. Korisno za prve testove serijske implementacije.
+- **Stamov originalni C kod** nalazi se u samom radu 1.2 (*Real-Time Fluid Dynamics for Games*).
+- **Bridsonov PCG rješavač** (javno vlasništvo), ako zatreba poređenje s bržim rješavačem: https://www.cs.ubc.ca/~rbridson/fluidsimulation/ (datoteka `pcgsolver.tar.gz`).

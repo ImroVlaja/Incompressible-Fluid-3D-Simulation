@@ -13,12 +13,14 @@ const std::vector<OpacityPoint> kFireOpacity = {{0.0, 0.0}, {0.03, 0.0}, {0.10, 
 // viz/render_scenario.py: S1-S4 bijeli dim (STYLES["smoke"]), S4/S5 indigo tinta (STYLES["ink"]); providnost 0 ispod
 // c = 0.02 (OPACITY_START), pa linearno do 0.7 (OPACITY_MAX)
 const std::vector<ColorPoint> kWhiteSmokeColors = {{0.0, 0.80, 0.80, 0.82}, {1.0, 1.0, 1.0, 1.0}};
-// S4: crvena boja, S5: indigo tinta; na tamnoj pozadini i kroz plavkastu vodu svjetlije nijanse nego u ParaView skripti
-const std::vector<ColorPoint> kRedDyeColors = {{0.0, 0.95, 0.30, 0.35}, {1.0, 0.75, 0.05, 0.18}};
-const std::vector<ColorPoint> kInkColors = {{0.0, 0.42, 0.40, 1.00}, {1.0, 0.25, 0.22, 0.85}};
+// S4: crvena boja, S5: plava tinta. Tinta ne svijetli kao dim nego upija svjetlo: tamne boje bez sjencenja, na svijetloj
+// pozadini, pa gust dio izgleda skoro crn, a tanke niti plavo (rijedak sloj propusta svjetlo pozadine).
+const std::vector<ColorPoint> kRedDyeColors = {{0.0, 0.88, 0.16, 0.20}, {0.15, 0.68, 0.04, 0.10}, {1.0, 0.36, 0.0, 0.04}};
+const std::vector<ColorPoint> kInkColors = {{0.0, 0.10, 0.22, 0.62}, {0.10, 0.03, 0.07, 0.36}, {1.0, 0.0, 0.01, 0.08}};
 const std::vector<OpacityPoint> kRampOpacity = {{0.0, 0.0}, {0.02, 0.0}, {1.0, 0.70}};
-// boja je razrijedjena (c u prstenu ~0.1-0.3): gusca rampa, da se rijedak sloj vidi
-const std::vector<OpacityPoint> kInkOpacity = {{0.0, 0.0}, {0.01, 0.0}, {0.08, 0.35}, {0.30, 0.75}, {1.0, 0.95}};
+// boja je razrijedjena (c u prstenu ~0.1-0.3): strma rampa, da se i tanke niti vide
+const std::vector<OpacityPoint> kInkOpacity = {
+    {0.0, 0.0}, {0.004, 0.0}, {0.02, 0.16}, {0.08, 0.40}, {0.25, 0.62}, {1.0, 0.85}};
 // S9 soba: viz/render_room.py (bijel dim, providnost raste sa c)
 const std::vector<ColorPoint> kRoomSmokeColors = {{0.0, 0.86, 0.87, 0.89}, {0.3, 0.96, 0.96, 0.97}, {1.0, 1.0, 1.0, 1.0}};
 const std::vector<OpacityPoint> kRoomSmokeOpacity = {
@@ -55,6 +57,7 @@ SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
     std::vector<ColorPoint>   smokeColors = kSmokeColors;
     std::vector<OpacityPoint> smokeOpacity = kSmokeOpacity;
     double                    smokeAmbient = 0.45, smokeDiffuse = 0.7;
+    bool                      smokeShade = shade;
     switch (id) {
         case ScenarioId::S1:
         case ScenarioId::S2:
@@ -69,16 +72,28 @@ SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
             break;
         case ScenarioId::S4:
         case ScenarioId::S5:
-            // Boja u vodi (S4, crvena) i kap tinte (S5, indigo): posuda napunjena do 4/5 (SimConfig::waterLevel), voda
-            // prozirno plavkasta sa povrsinom i linijom nivoa; boja ulazi u vodu tik ispod povrsine i tone.
+            // Boja u vodi (S4, crvena) i kap tinte (S5, plava): staklena posuda (akvarij) na stolu, napunjena do 4/5
+            // (SimConfig::waterLevel), svijetla pozadina kao na fotografiji eksperimenta. Voda je bistra, blago
+            // tirkizna, sa povrsinom i meniskusom; boja ulazi tik ispod povrsine i tone. Tinta upija svjetlo, pa je
+            // bez sjencenja (Viewer: buildWater, staklo i sto).
             s.key = "voda";
-            setCamera(s, 0.5, -2.1, 0.95, 0.5, 0.5, 0.48, 30.0);
+            setCamera(s, 0.5, -2.35, 1.0, 0.5, 0.5, 0.40, 30.0);
             s.showBox = true;
+            s.showFloor = false;
+            s.lightBackground = true;
+            s.background[0] = 0.93;
+            s.background[1] = 0.945;
+            s.background[2] = 0.955;
+            s.boxColor[0] = 0.38;   // ivice stakla: zelenkasto-tirkizne, kao debelo staklo gledano sa strane
+            s.boxColor[1] = 0.58;
+            s.boxColor[2] = 0.58;
+            s.boxOpacity = 0.85;
             s.waterLevel = 0.80;
             smokeColors = id == ScenarioId::S4 ? kRedDyeColors : kInkColors;
             smokeOpacity = kInkOpacity;
-            smokeAmbient = 0.15;
-            smokeDiffuse = 0.45;
+            smokeShade = false;
+            smokeAmbient = 1.0;
+            smokeDiffuse = 0.0;
             break;
         case ScenarioId::S9:
             // Hodnik i soba: obojena soba sa teksturama (models/soba/visual, kao viz/render_room.py), bez plafona, pogled
@@ -158,7 +173,7 @@ SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
         s.layers.push_back({"dim", kFireSmokeColors, scaled(kSmokeOpacity, density), shade});
         s.layers.push_back({"vatra", kFireColors, scaled(kFireOpacity, density), false});
     } else {
-        s.layers.push_back({"c", smokeColors, scaled(smokeOpacity, density), shade, smokeAmbient, smokeDiffuse});
+        s.layers.push_back({"c", smokeColors, scaled(smokeOpacity, density), smokeShade, smokeAmbient, smokeDiffuse});
     }
     return s;
 }
