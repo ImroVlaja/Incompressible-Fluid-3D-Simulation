@@ -15,11 +15,20 @@ Naš VTK viewer (`fluid_app` u `implementacija/`) ostaje kakav jeste i ne zavisi
 
 ## 1. Preuzimanje
 
+**Repo još nije kloniran:** u terminalu otvori folder u koji želiš projekat (npr. Desktop) i pokreni:
+
 ```powershell
-git clone --recurse-submodules <url našeg repoa>
-# ili, ako je repo već kloniran bez renderera:
+git clone --recurse-submodules https://github.com/ImroVlaja/Incompressible-Fluid-3D-Simulation.git
+```
+
+**Repo je već kloniran** (folder `renderer/` je prazan): u terminalu otvori root folder repoa (onaj u kojem je
+`README.md`) i pokreni:
+
+```powershell
 git submodule update --init
 ```
+
+Istu komandu ponovi i kad neko pusha novu verziju renderera (`git pull` sam ne osvježi folder `renderer/`).
 
 ## 2. Prevođenje (jednom)
 
