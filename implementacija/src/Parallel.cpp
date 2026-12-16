@@ -34,4 +34,16 @@ bool setLoopSchedule(const std::string& schedule) {
 #endif
 }
 
-const char* simdMode() { return FLUID_SIMD_NAME; }
+#if defined(__AVX2__)
+const char* simdMode() { return FLUID_SIMD_NAME " + AVX2 jezgra (crveno-crni pritisak)"; }
+bool        avx2KernelsBuilt() { return true; }
+#else
+const char* simdMode() { return FLUID_SIMD_NAME " (bez AVX2 jezgara: prevedeno bez AVX2)"; }
+bool        avx2KernelsBuilt() { return false; }
+#endif
+
+namespace {
+bool gSimdKernels = true;   // postavlja se jednom na pocetku (main, testovi), prije paralelnih regiona
+}
+void setSimdKernels(bool on) { gSimdKernels = on; }
+bool simdKernels() { return gSimdKernels && avx2KernelsBuilt(); }

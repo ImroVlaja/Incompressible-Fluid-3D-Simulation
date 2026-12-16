@@ -6,6 +6,10 @@
 
 #include "Parallel.h"
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
 // Zid je nepropustan i bez trenja (spec. 2.9): nula je samo komponenta okomita na zid, tj.
 // brzina na stranici kojoj je bar jedna od dvije susjedne celije cvrsta.
 // OpenMP: jedan paralelni region i tri petlje sa nowait. Petlje pisu razlicita polja (u, v, w) i citaju samo
@@ -233,6 +237,92 @@ namespace {
         }
     }
 
+#if defined(__AVX2__)
+    // Crveno-crni, jedan unutrasnji red (j, k) sa AVX2 (8 celija odjednom). MSVC-ov auto-vektorizator petlju
+    // `for (i = start; i < n; i += 2)` ne vektorizuje (korak nije 1, kod 1301 u /Qvec-report:2), a FLUID_SIMD
+    // (loop(ivdep)) tu ne pomaze. Zato: racunaju se svih 8 uzastopnih celija reda (uzastopna ucitavanja, bez
+    // gather-a), a u memoriju se maskiranim upisom (vmaskmovps) pisu samo celije boje `color`; celije druge
+    // boje se ne diraju, kao u skalarnoj petlji. Iteracije su nezavisne: celija boje `color` cita samo susjede
+    // suprotne boje (+-1, +-sn, +-nn), koje ovaj prolaz ne mijenja.
+    // Isti racun, istim redoslijedom i bez FMA kao skalarna petlja (posebno mnozenje pa sabiranje), pa je
+    // rezultat bit-po-bit isti: `a > 0 ? a * q : 0` je and sa maskom (daje +0, a sum + 0 = sum, sum nikad nije
+    // -0), id == 0 (cvrsta celija) daje 0. Granice: red je unutrasnji, pa su idx - 1 i idx + 8 unutar polja
+    // (prethodni/sljedeci red), kao u jacobiSlice; ostatak reda (n nije djeljiv sa 8) ide skalarno.
+    void redBlackRowAvx2(const PressureStencil& s, float* p, float omega, int start, std::size_t row, std::size_t uRow,
+                         std::size_t vRow) {
+        const int         n = s.n;
+        const std::size_t sn = static_cast<std::size_t>(n), nn = sn * sn;
+        const float* const au = s.au + uRow;
+        const float* const avLo = s.av + vRow;
+        const float* const avHi = s.av + vRow + sn;
+        const float* const awLo = s.aw + row;
+        const float* const awHi = s.aw + row + nn;
+        const float* const id8 = s.invDiag + row;
+        const float* const dv8 = s.div + row;
+        float* const       pr = p + row;
+        const __m256  zero = _mm256_setzero_ps();
+        const __m256  vcoef = _mm256_set1_ps(s.coef);
+        const __m256  vomega = _mm256_set1_ps(omega);
+        const bool    plainGS = omega == 1.0f;
+        // celije boje `color` u bloku od 8 (blok pocinje parnim i): parne ili neparne trake
+        const __m256i active = start == 0 ? _mm256_setr_epi32(-1, 0, -1, 0, -1, 0, -1, 0)
+                                          : _mm256_setr_epi32(0, -1, 0, -1, 0, -1, 0, -1);
+        // Upis: trake druge boje se pretapaju (blend) sa vrijednostima ucitanim iz p, pa se upisuje cijeli blok od 8
+        // (obicni storeu). Maskirani upis (_mm256_maskstore_ps) je izmjereno bio sporiji od skalarne petlje: blok
+        // i + 8 cita p[i + 7] (q0 trake 0), a maskirani upis procesor ne moze proslijediti tom citanju
+        // (store-forwarding stall). Zato se upis jos i odgadja za jedan blok. Ispravno je jer ovaj prolaz ne mijenja
+        // celije druge boje (upisuje se ista vrijednost koja je procitana), a q0 trake 0 je ili celija druge boje
+        // ili traka koja se ne upisuje. Redovi ne dijele celije, pa se niti sa OpenMP ne preklapaju u upisu.
+        __m256      pending = zero;
+        std::size_t pendingAt = 0;
+        bool        havePending = false;
+        int i = 0;
+        for (; i + 8 <= n; i += 8) {
+            const __m256 id = _mm256_loadu_ps(id8 + i);
+            const __m256 a0 = _mm256_loadu_ps(au + i), a1 = _mm256_loadu_ps(au + i + 1);
+            const __m256 a2 = _mm256_loadu_ps(avLo + i), a3 = _mm256_loadu_ps(avHi + i);
+            const __m256 a4 = _mm256_loadu_ps(awLo + i), a5 = _mm256_loadu_ps(awHi + i);
+            const __m256 q0 = _mm256_loadu_ps(pr + i - 1), q1 = _mm256_loadu_ps(pr + i + 1);
+            const __m256 q2 = _mm256_loadu_ps(pr + i - sn), q3 = _mm256_loadu_ps(pr + i + sn);
+            const __m256 q4 = _mm256_loadu_ps(pr + i - nn), q5 = _mm256_loadu_ps(pr + i + nn);
+            __m256 sum = zero;
+            sum = _mm256_add_ps(sum, _mm256_and_ps(_mm256_cmp_ps(a0, zero, _CMP_GT_OQ), _mm256_mul_ps(a0, q0)));
+            sum = _mm256_add_ps(sum, _mm256_and_ps(_mm256_cmp_ps(a1, zero, _CMP_GT_OQ), _mm256_mul_ps(a1, q1)));
+            sum = _mm256_add_ps(sum, _mm256_and_ps(_mm256_cmp_ps(a2, zero, _CMP_GT_OQ), _mm256_mul_ps(a2, q2)));
+            sum = _mm256_add_ps(sum, _mm256_and_ps(_mm256_cmp_ps(a3, zero, _CMP_GT_OQ), _mm256_mul_ps(a3, q3)));
+            sum = _mm256_add_ps(sum, _mm256_and_ps(_mm256_cmp_ps(a4, zero, _CMP_GT_OQ), _mm256_mul_ps(a4, q4)));
+            sum = _mm256_add_ps(sum, _mm256_and_ps(_mm256_cmp_ps(a5, zero, _CMP_GT_OQ), _mm256_mul_ps(a5, q5)));
+            const __m256 gs = _mm256_mul_ps(_mm256_sub_ps(sum, _mm256_mul_ps(vcoef, _mm256_loadu_ps(dv8 + i))), id);
+            __m256 upd = gs;
+            if (!plainGS) {
+                const __m256 cur = _mm256_loadu_ps(pr + i);
+                upd = _mm256_add_ps(cur, _mm256_mul_ps(vomega, _mm256_sub_ps(gs, cur)));
+            }
+            const __m256 res0 = _mm256_andnot_ps(_mm256_cmp_ps(id, zero, _CMP_EQ_OQ), upd);   // id == 0 -> 0
+            const __m256 res = _mm256_blendv_ps(_mm256_loadu_ps(pr + i), res0, _mm256_castsi256_ps(active));
+            if (havePending) _mm256_storeu_ps(pr + pendingAt, pending);
+            pending = res;
+            pendingAt = static_cast<std::size_t>(i);
+            havePending = true;
+        }
+        if (havePending) _mm256_storeu_ps(pr + pendingAt, pending);
+        for (i += start; i < n; i += 2) {   // ostatak reda (i je paran poslije blokova), skalarno
+            const std::size_t c = row + i;
+            const float       id = s.invDiag[c];
+            if (id == 0.0f) { p[c] = 0.0f; continue; }
+            float sum = 0.0f, a;
+            a = au[i];         if (a > 0.0f) sum += a * p[c - 1];
+            a = au[i + 1];     if (a > 0.0f) sum += a * p[c + 1];
+            a = avLo[i];       if (a > 0.0f) sum += a * p[c - sn];
+            a = avHi[i];       if (a > 0.0f) sum += a * p[c + sn];
+            a = awLo[i];       if (a > 0.0f) sum += a * p[c - nn];
+            a = awHi[i];       if (a > 0.0f) sum += a * p[c + nn];
+            const float gs = (sum - s.coef * s.div[c]) * id;
+            p[c] = omega == 1.0f ? gs : p[c] + omega * (gs - p[c]);
+        }
+    }
+#endif
+
     // Crveno-crni: celije boje `color` u sloju k, u mjestu.
     //
     // SIMD: ista podjela na unutrasnje i rubne redove kao u jacobiSlice. U mjestu je sigurno: celija boje
@@ -249,6 +339,8 @@ namespace {
         const float       coef = s.coef;
         const int         n = s.n;
         const bool        plainGS = omega == 1.0f;
+        const bool        avx2 = simdKernels();   // AVX2 jezgro za unutrasnje redove (iskljucuje ga --no-simd)
+        (void)avx2;
         const std::size_t sn = static_cast<std::size_t>(n), nn = sn * sn;
         for (int j = 0; j < n; ++j) {
             const std::size_t row = sn * (static_cast<std::size_t>(j) + sn * k);
@@ -256,6 +348,12 @@ namespace {
             const std::size_t vRow = sn * (static_cast<std::size_t>(j) + (sn + 1) * static_cast<std::size_t>(k));
             const int         start = (color ^ j ^ k) & 1;
             const bool interiorRow = j > 0 && j < n - 1 && k > 0 && k < n - 1;
+#if defined(__AVX2__)
+            if (interiorRow && avx2) {
+                redBlackRowAvx2(s, p, omega, start, row, uRow, vRow);
+                continue;
+            }
+#endif
             if (interiorRow) {
                 FLUID_SIMD
                     for (int i = start; i < n; i += 2) {

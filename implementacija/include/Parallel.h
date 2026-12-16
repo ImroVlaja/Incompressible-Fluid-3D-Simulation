@@ -75,8 +75,16 @@ void setThreadCount(int threads);
 int  maxThreadCount();
 // "static" ili "dynamic" za schedule(runtime) (--schedule); vraca false za nepoznat naziv.
 bool setLoopSchedule(const std::string& schedule);
-// Naziv nacina vektorizacije (FLUID_SIMD) za ispis u zaglavlju izvjestaja.
+// Naziv nacina vektorizacije (FLUID_SIMD i AVX2 jezgra) za ispis u zaglavlju izvjestaja.
 const char* simdMode();
+
+// Rucno vektorizovana jezgra (AVX2 intrinzici, npr. crveno-crni korak pritiska u Pressure.cpp). Prevode se
+// kad kompajler cilja AVX2 (MSVC /arch:AVX2, gcc/clang -mavx2: tada je __AVX2__ definisan). Ukljucena su
+// podrazumijevano; --no-simd ih iskljucuje u istom exe-u (mjerenje serial prema serial+SIMD, E7). Rezultat je
+// isti bit-po-bit sa i bez njih (test Simd.Avx2RedBlackIsBitIdenticalToScalar).
+bool avx2KernelsBuilt();
+void setSimdKernels(bool on);
+bool simdKernels();   // ugradjena i ukljucena
 
 // Deterministicka suma po k-slojevima: partial[k] = sliceSum(k) (svaki sloj sabire jedna nit, uvijek istim
 // redom), pa se partial[0..n-1] sabere u jednoj niti. Rezultat je bit-po-bit isti za bilo koji broj niti i

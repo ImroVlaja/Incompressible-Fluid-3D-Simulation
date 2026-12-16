@@ -106,6 +106,34 @@ TEST(OpenMP, SerialAndOmpGiveIdenticalFields) {
     }
 }
 
+// AVX2 jezgro crveno-crnog koraka (Pressure.cpp) daje bit-po-bit isti rezultat kao skalarna petlja: N = 32
+// (redovi djeljivi sa 8) i N = 37 (ostatak reda ide skalarno), SOR (omega 1.8) i Gauss-Seidel (omega 1),
+// serijski i sa OpenMP-om. Bez AVX2 builda se preskace.
+TEST(Simd, Avx2RedBlackIsBitIdenticalToScalar) {
+    if (!avx2KernelsBuilt()) GTEST_SKIP() << "prevedeno bez AVX2 (MSVC /arch:AVX2, gcc -DFLUID_AVX2=ON)";
+    for (int n : { 32, 37 })
+        for (float omega : { 1.8f, 1.0f })
+            for (bool useOmp : { false, true }) {
+                if (useOmp && !openmpAvailable()) continue;
+                SimConfig cfg = makeScenario(ScenarioId::S2, n);   // kugla: i cvrste celije (id == 0) u redovima
+                applyVizSettings(cfg);
+                cfg.pressureSolver = PressureSolver::RedBlack;
+                cfg.sorOmega = omega;
+                cfg.jacobiIters = 30;
+                setSimdKernels(false);
+                FluidSolver scalar(cfg);
+                scalar.setOpenMP(useOmp);
+                run(scalar);
+                setSimdKernels(true);
+                FluidSolver simd(cfg);
+                simd.setOpenMP(useOmp);
+                run(simd);
+                expectSameFields(scalar.grid(), simd.grid(),
+                                 "N=" + std::to_string(n) + " omega=" + std::to_string(omega) + (useOmp ? " omp" : ""));
+            }
+    setSimdKernels(true);
+}
+
 // Deterministicka suma: isti rezultat za 1, 2, 3 i 4 niti (i serijski), bit-po-bit.
 TEST(OpenMP, SumSlicesDoesNotDependOnThreadCount) {
     const int         n = 37;

@@ -19,8 +19,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(MSVC)
-    # AVX2 + FMA u Release buildu; u CMAKE_CXX_FLAGS_RELEASE da ga zabiljezi i CSV (kolona flagovi)
+    # AVX2 u Release buildu; u CMAKE_CXX_FLAGS_RELEASE da ga zabiljezi i CSV (kolona flagovi). Uz /arch:AVX2 je
+    # __AVX2__ definisan, pa se prevode i rucna AVX2 jezgra (crveno-crni pritisak, Pressure.cpp).
     string(APPEND CMAKE_CXX_FLAGS_RELEASE " /arch:AVX2")
+else()
+    # gcc/clang: -mavx2 (bez -mfma, da racun ostane bez FMA kao u skalarnoj putanji, bit-po-bit isti)
+    option(FLUID_AVX2 "gcc/clang: prevedi sa -mavx2 (AVX2 jezgra i auto-vektorizacija)" OFF)
+    if(FLUID_AVX2)
+        string(APPEND CMAKE_CXX_FLAGS_RELEASE " -mavx2")
+    endif()
 endif()
 
 # Single-config generatori (Ninja, Makefile): podrazumijevano Release

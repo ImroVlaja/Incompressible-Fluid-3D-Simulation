@@ -168,6 +168,7 @@ namespace {
             "  --dump 1,10,200               snimi sirova polja poslije tih koraka (E1)\n"
             "  --dump-dir PUTANJA            folder za dump (podrazumijevano dumps)\n"
             "  --tol                         pritisak do relativnog reziduala 1e-3 umjesto K iteracija\n"
+            "  --no-simd                     bez rucnih AVX2 jezgara (poredjenje serial prema serial+SIMD, E7)\n"
             "  --viz                         podesavanja samo za vizualizaciju (ne za mjerenja); 800 koraka ako --steps nije zadan\n"
             "  --set kljuc=vrijednost        uz --viz: promijeni parametar izgleda (npr. vorticityEps=8, sigma=0.05)\n"
             "Prepreka zadana mrezom (zamjenjuje kuglu; radi uz bilo koji scenarij):\n"
@@ -209,6 +210,7 @@ namespace {
             if (a == "-h" || a == "--help") return 2;
             if (a == "--viz") { o.viz = true; continue; }
             if (a == "--tol") { o.tol = true; continue; }
+            if (a == "--no-simd") { setSimdKernels(false); continue; }
             if (a == "--info") { o.info = true; continue; }
             if (a == "--list-impl") { o.listImpl = true; continue; }
             if (startsWith(a, "--")) {
@@ -590,7 +592,7 @@ int main(int argc, char** argv) {
 
         std::printf("FluidSim3D - implementacija: %s%s", opt.impl.c_str(), opt.viz ? " (--viz)" : "");
         if (opt.impl == "omp") std::printf(" | niti: %s | raspored: %s", opt.threads.c_str(), opt.schedule.c_str());
-        std::printf("\n");
+        std::printf("\nSIMD: %s%s\n", simdMode(), avx2KernelsBuilt() && !simdKernels() ? " | AVX2 jezgra iskljucena (--no-simd)" : "");
         std::printf("Scenarij %s | N = %d (h = %.5f m) | dt = %.4f s | rho = %.1f kg/m^3 | K = %d\n", cfg.name.c_str(), n,
             solver.grid().h(), cfg.dt, cfg.rho, cfg.jacobiIters);
         if (cfg.pressureSolver == PressureSolver::RedBlack)
