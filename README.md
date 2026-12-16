@@ -23,9 +23,11 @@ docs/
   P10_Izvjestaj_napretka.pdf  raniji izvještaj o napretku (novembar)
   scenariji.md             svi scenariji S0–S14: šta prikazuju, parametri, kako se pokreću
   prikaz_i_izvoz.md        fluid_app (VTK), ParaView izvoz (.vti/.pvd), skripte za video
+  renderer.md              scenariji u OpenGL forward rendereru (FluidApp): prevođenje, pokretanje, snimanje
   literatura.md            10 radova i javni repozitoriji na koje se oslanjamo
   1 ... 2 ... 3 .../       PDF-ovi radova
   img/                     slike za dokumentaciju
+renderer/                  OpenGL forward renderer (fork, git submodule) + naš FluidApp u renderer/fluid-app/
 implementacija/
   src/, include/           solver (FluidSolver, Advection, Pressure, Forces, Source, ...)
   src/render/, src/app/    fluid_app: prozor, kamera, volumen, GIF/AVI
@@ -100,6 +102,11 @@ build\Release\fluid_app.exe S10 64 --png zmaj.png
 build\Release\fluid_app.exe S12 64 --video zmaj.avi
 build\Release\fluid_app.exe --play output\fluid_S12_N64.pvd --gif zmaj.gif --orbit 10
 ```
+
+### U OpenGL forward rendereru
+
+Isti scenariji i u rendereru sa predmeta (dim, vatra, voda, modeli sa sjenama), npr. `renderer\fluid.bat S12`.
+Prevođenje i upravljanje: [docs/renderer.md](docs/renderer.md).
 
 Mjerenja: `python bench/run_benchmarks.py` (pa `python analysis/analyze.py`); rezultati su u
 [bench/results/summary.md](bench/results/summary.md).
