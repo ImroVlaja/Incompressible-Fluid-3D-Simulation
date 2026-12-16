@@ -12,43 +12,34 @@ Naš VTK viewer (`fluid_app` u `implementacija/`) ostaje kakav jeste i ne zavisi
 | `renderer/` | naš fork renderera, kao git submodule ([ImroVlaja/opengl-forward-renderer](https://github.com/ImroVlaja/opengl-forward-renderer)) |
 | `renderer/fluid-app/` | naš program **FluidApp**: scena, volumen (ray-march), snimanje |
 | `renderer/fluid.bat` | pokretanje jednog ili više scenarija |
+| `setup_renderer.bat` | preuzimanje renderera i prevođenje FluidApp-a |
 
-## 1. Preuzimanje
+## 1. Preuzimanje i prevođenje
 
-**Repo još nije kloniran:** u terminalu otvori folder u koji želiš projekat (npr. Desktop) i pokreni:
+Treba Visual Studio 2022, CMake 3.26 ili noviji i git.
 
-```powershell
-git clone --recurse-submodules https://github.com/ImroVlaja/Incompressible-Fluid-3D-Simulation.git
-```
-
-**Repo je već kloniran** (folder `renderer/` je prazan): u terminalu otvori root folder repoa (onaj u kojem je
-`README.md`) i pokreni:
+**1. Kloniraj naš repo** (ako ga već nemaš). U terminalu otvori folder u koji želiš projekat (npr. Desktop):
 
 ```powershell
-git submodule update --init
+git clone https://github.com/ImroVlaja/Incompressible-Fluid-3D-Simulation.git
 ```
 
-Istu komandu ponovi i kad neko pusha novu verziju renderera (`git pull` sam ne osvježi folder `renderer/`).
+Bez `--recurse-submodules`: tako bi se preuzeo i cijeli renderer sa ~550 MB 3D modela iz demo scena renderera, koje
+FluidApp ne koristi (zato kloniranje traje dugo).
 
-## 2. Prevođenje (jednom)
+**2. Pokreni `setup_renderer.bat`** iz root foldera repoa (dvoklik u Exploreru ili `.\setup_renderer.bat` u
+terminalu). On:
 
-Treba Visual Studio 2022 i CMake 3.26 ili noviji. Iz root foldera repoa:
+- preuzme renderer u `renderer/`, ali bez `assets/models/` (~50 MB, par sekundi),
+- prevede FluidApp (prvi put par minuta, jer CMake preuzima biblioteke renderera: GLFW, ImGui, Assimp, ...).
 
-```powershell
-cmake -S renderer -B renderer/build -G "Visual Studio 17 2022" -A x64
-cmake --build renderer/build --config Release --target FluidApp
-```
+Isti `.bat` pokreni i **poslije `git pull`** kad neko promijeni renderer: `git pull` sam ne osvježi folder
+`renderer/`.
 
-Prvo podešavanje sa interneta preuzima biblioteke renderera (GLFW, ImGui, Assimp, ...) i traje nekoliko minuta.
-Simulacija (`implementacija/`) se prevodi sama, kao dio FluidApp-a.
+Simulacija (`implementacija/`) se prevodi sama, kao dio FluidApp-a. Ako nešto ne uspije, `.bat` ostavi poruku
+greške u prozoru.
 
-> **Ako git ili CMake javi grešku sa SSL certifikatom**, postavi ovo pa ponovi prvu komandu (važi samo za taj
-> prozor konzole):
-> ```powershell
-> $env:GIT_CONFIG_COUNT=1; $env:GIT_CONFIG_KEY_0="http.sslBackend"; $env:GIT_CONFIG_VALUE_0="schannel"
-> ```
-
-## 3. Pokretanje
+## 2. Pokretanje
 
 ```powershell
 renderer\fluid.bat S12           # jedan scenarij
@@ -72,7 +63,7 @@ pušta se glatko, a kad je sve izračunato, ide u petlji. Računa se samo scenar
 
 S14 (crtanje dimom mišem) radi samo u VTK vieweru.
 
-## 4. Upravljanje
+## 3. Upravljanje
 
 | | |
 |---|---|
@@ -90,7 +81,7 @@ U panelu *Simulacija* su još: klizač vremena, brzina puštanja, gustina dima, 
 
 Slike i videi se spremaju u `renderer/snimci/` (taj folder ne ide u git).
 
-## 5. Snimanje bez klikanja
+## 4. Snimanje bez klikanja
 
 Program snimi i sam se ugasi. Video i GIF uvijek kreću od početka simulacije.
 
@@ -102,7 +93,7 @@ renderer\fluid.bat S7 --shot vatra.png --at 3        # slika u trenutku t = 3 s
 
 Putanje su u odnosu na folder iz kojeg je komanda pokrenuta.
 
-## 6. Ostale opcije
+## 5. Ostale opcije
 
 | Opcija | Značenje | Podrazumijevano |
 |---|---|---|
