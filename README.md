@@ -62,7 +62,7 @@ cmake --build --preset render
 ### Najlakše: `.bat` fajlovi (odbrana)
 
 Prvo jednom prevedi `fluid_app` (gore, `vs2022-render`). Zatim u Exploreru otvori `implementacija\odbrana` i
-**dvoklikni** na scenarij, npr. `S5_kap_tinte.bat` (N = 64, sve jezgre), ili na **`meni.bat`**, koji pita:
+**dvoklik** na scenarij, npr. `S5_kap_tinte.bat` (N = 64, sve jezgre), ili na **`meni.bat`**, koji pita:
 
 ```
 Scenarij (1-14): 5
@@ -88,7 +88,7 @@ Sve komande se pokreću iz foldera `implementacija` (tu su `models/`).
 
 ```powershell
 # simulacija + prikaz u prozoru (Space play/pauza, miš rotira, H pomoć)
-build\Release\fluid_app.exe S5 64 --impl omp
+build\Release\fluid_app.exe S12 64 --impl omp
 
 # samo račun (mjerenje): serijski ili OpenMP, crveno-crni SOR za pritisak
 build\Release\fluid_serial.exe S1 64 200 --impl serial
