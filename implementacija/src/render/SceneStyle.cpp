@@ -26,6 +26,9 @@ const std::vector<ColorPoint> kRoomSmokeColors = {{0.0, 0.86, 0.87, 0.89}, {0.3,
 const std::vector<OpacityPoint> kRoomSmokeOpacity = {
     {0.0, 0.0}, {0.012, 0.0}, {0.05, 0.10}, {0.15, 0.30}, {0.35, 0.60}, {0.7, 0.85}, {1.0, 0.95}};
 const std::vector<ColorPoint> kFireSmokeColors = {{0.0, 0.58, 0.59, 0.63}, {0.3, 0.80, 0.81, 0.84}, {1.0, 0.95, 0.95, 0.96}};
+// S15: vulkanski pepeo, taman i gust (gusci dio tamniji)
+const std::vector<ColorPoint> kAshColors = {{0.0, 0.30, 0.28, 0.27}, {0.3, 0.19, 0.18, 0.17}, {1.0, 0.10, 0.095, 0.09}};
+const std::vector<OpacityPoint> kAshOpacity = {{0.0, 0.0}, {0.02, 0.0}, {0.08, 0.06}, {0.25, 0.25}, {0.55, 0.55}, {1.0, 0.85}};
 
 std::vector<OpacityPoint> scaled(const std::vector<OpacityPoint>& in, double density)
 {
@@ -51,7 +54,8 @@ SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
         "S4 - Boja u vodi", "S5 - Kap tinte u vodi", "S6 - Dvije prepreke", "S7 - Logorska vatra",
         "S8 - Logorska vatra tinja (nizak dim)", "S9 - Hodnik i soba", "S10 - Zmaj izdise vatru", "S11 - Cajnik i para",
         "S12 - Zmaj u pokretu", "S13 - Aerotunel (Karmanova staza)",
-        "S14 - Crtanje dimom (D)"};
+        "S14 - Crtanje dimom (D)", "S15 - Erupcija vulkana", "S16 - Svijece i nalet vjetra",
+        "S17 - Zmaj napada dvorac", "S18 - Krv kroz suzenu arteriju (stenoza)"};
     const int idx = static_cast<int>(id);
     s.title = idx >= 0 && idx < static_cast<int>(sizeof kTitles / sizeof kTitles[0]) ? kTitles[idx] : "fluid_app";
     std::vector<ColorPoint>   smokeColors = kSmokeColors;
@@ -158,6 +162,32 @@ SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
             s.background[1] = 0.004;
             s.background[2] = 0.006;
             break;
+        case ScenarioId::S15:
+            // Vulkan: pogled sprijeda i malo odozgo, da stane i oblak pepela pod plafonom.
+            s.key = "vulkan";
+            setCamera(s, 0.5, -1.95, 0.70, 0.5, 0.5, 0.42, 34.0);
+            s.fire = fire;
+            s.background[0] = 0.025; s.background[1] = 0.025; s.background[2] = 0.04;
+            break;
+        case ScenarioId::S16:
+            // Svijece na postolju: nisko, sprijeda; vjetar duva slijeva nadesno.
+            s.key = "svijece";
+            setCamera(s, 0.5, -1.20, 0.50, 0.5, 0.5, 0.17, 36.0);
+            s.fire = fire;
+            s.background[0] = 0.012; s.background[1] = 0.010; s.background[2] = 0.018;
+            break;
+        case ScenarioId::S17:
+            // Zmaj i dvorac: kamera iza desnog ramena zmaja (+x, -y), vidi i lice zmaja i oba zida dvorca.
+            s.key = "dvorac";
+            s.animatedDir = "fatalis_anim";
+            setCamera(s, 1.40, -1.05, 0.95, 0.33, 0.36, 0.16, 34.0);
+            s.fire = fire;
+            break;
+        case ScenarioId::S18:
+            // Arterija: pogled sa strane (iz -y) na uzduzni presjek; prikaz brzine je u rendereru (bez dima).
+            s.key = "stenoza";
+            setCamera(s, 0.50, -0.42, 0.80, 0.50, 0.5, 0.47, 34.0);
+            break;
         case ScenarioId::S11:
             s.key = "cajnik";
             s.modelVtp = "cajnik_boja.vtp";
@@ -169,7 +199,10 @@ SceneStyle sceneStyleFor(ScenarioId id, bool fire, bool shade, double density)
             setCamera(s, 2.0, -1.6, 1.0, 0.5, 0.5, 0.45, 30.0);
             break;
     }
-    if (s.fire) {
+    if (s.fire && id == ScenarioId::S15) {
+        s.layers.push_back({"dim", kAshColors, scaled(kAshOpacity, density), shade, 0.40, 0.5});
+        s.layers.push_back({"vatra", kFireColors, scaled(kFireOpacity, density), false});
+    } else if (s.fire) {
         s.layers.push_back({"dim", kFireSmokeColors, scaled(kSmokeOpacity, density), shade});
         s.layers.push_back({"vatra", kFireColors, scaled(kFireOpacity, density), false});
     } else {

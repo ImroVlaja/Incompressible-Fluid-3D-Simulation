@@ -1,7 +1,10 @@
 #include "SimConfig.h"
 
 #include <cctype>
+#include <cmath>
 #include <stdexcept>
+
+#include "Mesh.h"   // oblik vulkana (kVolcano*)
 
 namespace {
 constexpr float kRhoAir   = 1.2f;     // [kg/m^3]
@@ -109,6 +112,72 @@ void setupCamp(SimConfig& cfg, bool smoldering) {
         gs.wobbleFrequency = 0.6f;
     }
 }
+
+// Ugradjeni primitiv (jedinicne velicine) kao kvadar lx x ly x lz sa centrom (cx, cy, cz).
+MeshObstacle primitive(const char* name, double cx, double cy, double cz, double lx, double ly, double lz) {
+    MeshObstacle m;
+    m.path = std::string("builtin:") + name;
+    m.cx = cx;
+    m.cy = cy;
+    m.cz = cz;
+    m.size = 1.0;
+    m.stretchX = lx;
+    m.stretchY = ly;
+    m.stretchZ = lz;
+    return m;
+}
+
+// S17: dvorac lijevo i ispred zmaja iz S12 (tijelo zmaja je u svim uzorcima na x >= 0.33, y >= 0.32, pa se ne
+// sudaraju). Zidovi u obliku slova L (uz x = 0.11 i uz y = 0.09) sa zupcima, cetiri kule sa kupastim krovovima.
+// Dah zmaja (usta.csv) od ~2.2 s ide prema -x i pogodi zid uz x = 0.11 (y ~ 0.5-0.65), a od ~3.8 s zamahne prema -y i
+// pogodi zid uz y = 0.09 (x ~ 0.42-0.45).
+void addCastle(SimConfig& cfg) {
+    constexpr double kWallT = 0.045, kWallH = 0.17;            // debljina i visina zida
+    constexpr double kTowerD = 0.095, kTowerH = 0.27;          // kula
+    constexpr double kRoofD = 0.125, kRoofH = 0.11;            // krov (kupa)
+    struct XY { double x, y; };
+    const XY towers[] = { {0.11, 0.78}, {0.11, 0.40}, {0.11, 0.09}, {0.50, 0.09} };
+    for (const XY& t : towers) {
+        cfg.extraMeshes.push_back(primitive("cylinder", t.x, t.y, 0.5 * kTowerH, kTowerD, kTowerD, kTowerH));
+        cfg.extraMeshes.push_back(primitive("cone", t.x, t.y, kTowerH + 0.5 * kRoofH, kRoofD, kRoofD, kRoofH));
+    }
+    // zidovi izmedju susjednih kula (od centra do centra), na svakom zupci na razmaku ~0.06 m
+    for (int w = 0; w + 1 < 4; ++w) {
+        const XY a = towers[w], b = towers[w + 1];
+        const bool alongY = std::abs(a.x - b.x) < 1e-9;
+        const double len = alongY ? std::abs(b.y - a.y) : std::abs(b.x - a.x);
+        const double cx = 0.5 * (a.x + b.x), cy = 0.5 * (a.y + b.y);
+        cfg.extraMeshes.push_back(primitive("box", cx, cy, 0.5 * kWallH, alongY ? kWallT : len, alongY ? len : kWallT, kWallH));
+        const int merlons = static_cast<int>((len - kTowerD) / 0.06);
+        for (int m = 0; m < merlons; ++m) {
+            const double s = -0.5 * (len - kTowerD) + (m + 0.5) * (len - kTowerD) / merlons;
+            cfg.extraMeshes.push_back(primitive("box", alongY ? cx : cx + s, alongY ? cy + s : cy, kWallH + 0.0175,
+                                                alongY ? kWallT : 0.03, alongY ? 0.03 : kWallT, 0.035));
+        }
+    }
+    // Vatra na dvorcu: gdje dah pogodi zid, zid se zapali malo kasnije i gori do kraja (plamen pa dim).
+    auto fire = [&](double x, double y, double z, float from, unsigned seed) {
+        SimConfig::GaussianSource f;
+        f.enabled = true;
+        f.cx = x; f.cy = y; f.cz = z;
+        f.sigma = 0.02f;
+        f.smokeRate = 12.0f;
+        f.thetaRate = 11.0f;
+        f.inflowSpeed = 0.25f;
+        f.noiseAmplitude = 0.35f;
+        f.gustAmplitude = 0.6f;
+        f.gustFrequency = 1.6f;
+        f.wobbleAngle = 0.25f;
+        f.wobbleFrequency = 0.9f;
+        f.activeFrom = from;
+        f.rampTime = 1.2f;
+        f.seed = seed;
+        cfg.extraSources.push_back(f);
+    };
+    fire(0.11, 0.58, kWallH + 0.025, 3.0f, 171);   // zid uz x = 0.11, gdje ga pogodi prvi dah
+    fire(0.11, 0.78, kTowerH + kRoofH * 0.4, 3.7f, 172);   // krov kule A (plamen se popne uz zid)
+    fire(0.42, 0.09, kWallH + 0.025, 4.5f, 173);   // zid uz y = 0.09, poslije zamaha glave
+}
 }  // namespace
 
 const char* scenarioName(ScenarioId id) {
@@ -128,6 +197,10 @@ const char* scenarioName(ScenarioId id) {
         case ScenarioId::S12: return "S12";
         case ScenarioId::S13: return "S13";
         case ScenarioId::S14: return "S14";
+        case ScenarioId::S15: return "S15";
+        case ScenarioId::S16: return "S16";
+        case ScenarioId::S17: return "S17";
+        case ScenarioId::S18: return "S18";
     }
     return "?";
 }
@@ -151,6 +224,10 @@ ScenarioId parseScenario(const std::string& s) {
     if (t == "S12") return ScenarioId::S12;
     if (t == "S13") return ScenarioId::S13;
     if (t == "S14") return ScenarioId::S14;
+    if (t == "S15") return ScenarioId::S15;
+    if (t == "S16") return ScenarioId::S16;
+    if (t == "S17") return ScenarioId::S17;
+    if (t == "S18") return ScenarioId::S18;
     throw std::invalid_argument("Nepoznat scenarij: " + s);
 }
 
@@ -493,6 +570,201 @@ SimConfig makeScenario(ScenarioId id, int n) {
             cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
             cfg.scalarAdvection = AdvectionScheme::MacCormack;
             cfg.vorticityEps = 10.0f;
+            cfg.conserveScalarMass = false;
+            break;
+        }
+
+        // S15: vulkan (builtin:volcano). Do ~2 s iz kratera izlazi tanak sivi dim; onda erupcija: jak, vruc mlaz
+        // (ciljna brzina 2 m/s uvis, preko cijelog otvora kratera) koji izbacuje pepeo i plin ~3.6 s. Pepeo je tezi od zraka (alpha): dok je vruc,
+        // uzgon (beta theta) ga nosi uvis, pa udari u plafon i rasiri se kao "kisobran"; kad se ohladi (coolingK), stub
+        // se urusi i oblak se spusta niz padine (piroklasticni tok). Prikaz: svjez vruc pepeo je vatra (theta / c), dalje
+        // sivi dim.
+        case ScenarioId::S15: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.useTemperature = true;
+            cfg.alpha = 0.6f;
+            cfg.beta = 30.0f;
+            // Brzo hladjenje: theta / c pada ispod praga vatre (~0.47) za ~0.04 s; mlaz ide ~2.5 m/s, pa je uzareni dio
+            // ~0.1-0.15 iznad kratera, a dalje gore ide samo pepeo. Jaci uzgon (beta) nadoknadjuje da toplota brze nestaje.
+            cfg.coolingK = 14.0f;
+            cfg.smokeDecay = 0.02f;
+            cfg.hasMesh = true;
+            cfg.mesh.path = "builtin:volcano";
+            cfg.mesh.size = 0.74;           // precnik osnove
+            cfg.mesh.cx = 0.5;
+            cfg.mesh.cy = 0.5;
+            constexpr double kBase = 0.004;
+            cfg.mesh.cz = kBase + 0.5 * cfg.mesh.size * kVolcanoHeight;
+            const double craterFloor = kBase + cfg.mesh.size * (kVolcanoHeight - kVolcanoCraterDepth);
+            const double vent = craterFloor + 0.022;
+            cfg.hasSource = true;
+            cfg.source = Sphere{ 0.5, 0.5, vent, 0.03 };
+            cfg.steps = 1800;               // 9 s
+            cfg.exportEvery = 5;
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = 1.8f;
+            cfg.jacobiIters = 40;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 10.0f;
+            cfg.conserveScalarMass = false;
+            auto& gs = cfg.gaussian;        // mirno otplinjavanje prije erupcije
+            gs.enabled = true;
+            gs.cx = 0.5;
+            gs.cy = 0.5;
+            gs.cz = vent;
+            gs.sigma = 0.025f;
+            gs.smokeRate = 6.0f;
+            gs.thetaRate = 2.5f;            // theta / c ~ 0.4: siv dim, ne vatra
+            gs.inflowSpeed = 0.25f;
+            gs.noiseAmplitude = 0.3f;
+            gs.gustAmplitude = 0.7f;
+            gs.gustFrequency = 0.6f;
+            gs.rampTime = 0.5f;
+            gs.seed = 15;
+            // Erupcija na istom mjestu, dva izvora: stub pepela i plina (theta / c ~ 0.34: u prikazu siv dim, ne vatra) i
+            // uza, vrela fontana lave pri otvoru (theta / c ~ 2.3: vatra). Kad se pomijesaju, odnos padne, pa je vatra
+            // samo pri dnu stuba, a dalje je pepeo.
+            SimConfig::GaussianSource erupt = gs;
+            erupt.activeFrom = 2.0f;
+            erupt.activeUntil = 5.6f;
+            erupt.rampTime = 0.3f;
+            // Izvor mora ostati u krateru: tezina pada ispod 1e-3 na ~2.6 sigma, a spoljna padina ispod ruba je
+            // ~0.11 od otvora. Sa vecom sigmom dim i toplota se dodaju i u zrak uz spoljnu padinu (dim "kroz zid").
+            erupt.sigma = 0.035f;
+            erupt.smokeRate = 70.0f;
+            erupt.thetaRate = 24.0f;
+            erupt.inflowSpeed = 2.0f;
+            erupt.jetLength = 0.10f;
+            erupt.jetSpread = 1.5f;
+            erupt.noiseAmplitude = 0.4f;
+            erupt.gustAmplitude = 0.3f;     // stub pulsira (eksplozije u grlu), ali se ne njise
+            erupt.gustFrequency = 1.3f;
+            erupt.wobbleAngle = 0.04f;
+            erupt.wobbleFrequency = 0.9f;
+            erupt.seed = 16;
+            cfg.extraSources.push_back(erupt);
+            SimConfig::GaussianSource lava = erupt;
+            lava.sigma = 0.035f;            // cijeli otvor kratera, a jos ne dodiruje spoljnu padinu            // siroka fontana preko otvora, ne uski stub
+            lava.smokeRate = 22.0f;
+            lava.thetaRate = 50.0f;     // u sredini otvora (pepeo + lava) theta / c ~ 0.8: puna vatra
+            lava.inflowSpeed = 2.2f;
+            lava.jetLength = 0.08f;
+            lava.jetSpread = 2.0f;          // mlaz se siri uvis (lepeza)
+            lava.gustAmplitude = 0.35f;     // fontana pulsira, ali stoji uspravno (lava je teska, ne vijori)
+            lava.gustFrequency = 1.1f;
+            lava.wobbleAngle = 0.0f;
+            lava.seed = 17;
+            cfg.extraSources.push_back(lava);
+            break;
+        }
+
+        // S16: svijece. Sedam svijeca razlicite visine na postolju, mirna soba (bez vjetra). Pale se jedna po jedna slijeva
+        // (svakih 0.6 s), gore ~2 s sve zajedno, pa se gase jedna po jedna (svakih 0.5 s); iz ugasenog fitilja se jos
+        // ~3 s dize tanka nit dima koja vijuga. Plamen svijece (~1 cm) i nit dima su uzi od celije (N = 64: 1.6 cm), pa
+        // ih simulacija ne crta: plamen ovdje daje samo toplotu (uzgon, strujanje iznad svijece), a vruc fitilj poslije
+        // gasenja malo toplote i dim. Renderer crta plamen po obliku i nit dima kao trag cestica koje nosi izracunata
+        // brzina (fluid-app/src/CandleViz). Redoslijed izvora: plamen svijece i je 2i, fitilj poslije gasenja 2i + 1.
+        case ScenarioId::S16: {
+            cfg.vizOnly = true;
+            cfg.rho = kRhoAir;
+            cfg.useTemperature = true;
+            cfg.alpha = 0.0f;
+            cfg.beta = 10.0f;
+            cfg.coolingK = 3.0f;
+            cfg.smokeDecay = 0.6f;
+            cfg.hasMesh = true;
+            constexpr double kPlateH = 0.03;
+            cfg.mesh = primitive("box", 0.5, 0.5, 0.5 * kPlateH, 0.84, 0.24, kPlateH);   // postolje
+            constexpr int    kCandles = 7;
+            constexpr double kD = 0.055;
+            const double heights[kCandles] = { 0.16, 0.22, 0.13, 0.26, 0.18, 0.24, 0.14 };
+            for (int i = 0; i < kCandles; ++i) {
+                const double x = 0.17 + 0.11 * i, y = 0.5 + 0.045 * std::sin(1.7 * i), h = heights[i];
+                cfg.extraMeshes.push_back(primitive("cylinder", x, y, kPlateH + 0.5 * h, kD, kD, h));
+                const double top = kPlateH + h;
+                const float  out = 5.4f + 0.5f * static_cast<float>(i);    // gase se slijeva nadesno
+                SimConfig::GaussianSource f;
+                f.enabled = true;
+                f.cx = x; f.cy = y; f.cz = top + 0.022;
+                f.sigma = 0.014f;
+                f.smokeRate = 0.0f;         // plamen svijece ne dimi
+                f.thetaRate = 10.0f;
+                f.inflowSpeed = 0.15f;
+                f.noiseAmplitude = 0.1f;
+                f.rampTime = 0.35f;
+                f.activeFrom = 0.5f + 0.6f * static_cast<float>(i);
+                f.activeUntil = out;
+                f.seed = 160u + static_cast<unsigned>(i);
+                cfg.extraSources.push_back(f);
+                SimConfig::GaussianSource wisp = f;   // vruc fitilj poslije gasenja: malo toplote i tanka nit dima
+                wisp.cz = top + 0.012;
+                wisp.sigma = 0.010f;
+                wisp.smokeRate = 20.0f;
+                wisp.thetaRate = 2.5f;
+                wisp.inflowSpeed = 0.04f;
+                wisp.noiseAmplitude = 0.0f;
+                wisp.wobbleAngle = 0.35f;   // fitilj se hladi neravnomjerno: nit dima vijuga
+                wisp.wobbleFrequency = 0.7f + 0.11f * static_cast<float>(i);
+                wisp.rampTime = 0.0f;
+                wisp.activeFrom = out;
+                wisp.activeUntil = out + 3.0f;
+                wisp.seed = 180u + static_cast<unsigned>(i);
+                cfg.extraSources.push_back(wisp);
+            }
+            cfg.steps = 2400;               // 12 s
+            cfg.exportEvery = 5;
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = 1.8f;
+            cfg.jacobiIters = 40;
+            cfg.velocityAdvection = AdvectionScheme::SemiLagrange;
+            cfg.scalarAdvection = AdvectionScheme::MacCormack;
+            cfg.vorticityEps = 6.0f;
+            cfg.conserveScalarMass = false;
+            break;
+        }
+
+        // S17: zmaj napada dvorac. Animirani zmaj iz S12 (ista animacija i dah) i dvorac lijevo i ispred njega (addCastle):
+        // dah udari u zid, plamen se razlije uz zid i preko zubaca, a zid i krov kule se zapale (dodatni izvori sa
+        // kasnim pocetkom) i gore do kraja.
+        case ScenarioId::S17: {
+            cfg = makeScenario(ScenarioId::S12, n);
+            cfg.id = id;
+            cfg.name = scenarioName(id);
+            addCastle(cfg);
+            cfg.steps = 2000;               // 10 s: poslije animacije (6.8 s) dvorac jos gori
+            break;
+        }
+
+        // S18: krv kroz arteriju sa suzenjem (stenoza), bez dima: tok se vidi preko brzine (presjek i cestice u
+        // fluid_app renderera). Cijev (builtin:vessel) ide duz x; krv ulazi kroz zid x = 0 i izlazi kroz x = 1
+        // (aerotunel), a brzina pulsira kao otkucaji srca (1.1 Hz). Plak suzava cijev odozdo, pa je mlaz kroz suzenje
+        // ~2-3x brzi i skrenut nagore, a iza njega je vrtlog (recirkulacija) uz donji zid, koji se pri svakom otkucaju
+        // ponovo stvori i odnese.
+        case ScenarioId::S18: {
+            cfg.vizOnly = true;
+            cfg.rho = 1060.0f;              // krv [kg/m^3]
+            cfg.hasMesh = true;
+            cfg.mesh.path = "builtin:vessel";
+            cfg.mesh.placed = true;         // mreza je vec u koordinatama simulacije
+            cfg.tunnel.enabled = true;
+            cfg.tunnel.dyeSpacing = 0.0f;   // bez boje
+            cfg.tunnel.speed = 0.55f;       // vrh sistole [m/s]
+            cfg.tunnel.rampTime = 0.4f;
+            cfg.tunnel.heartRate = 1.1f;
+            cfg.tunnel.heartBase = 0.3f;
+            cfg.tunnel.probeX = kVesselStenosisX + 0.12;   // iza suzenja
+            cfg.tunnel.probeY = 0.5;
+            cfg.tunnel.probeZ = 0.5;
+            cfg.steps = 1600;               // 8 s, ~9 otkucaja
+            cfg.exportEvery = 4;
+            cfg.pressureSolver = PressureSolver::RedBlack;
+            cfg.sorOmega = 1.8f;
+            cfg.jacobiIters = 60;
+            cfg.velocityAdvection = AdvectionScheme::MacCormack;   // manja numericka viskoznost (kao S13)
+            cfg.scalarAdvection = AdvectionScheme::SemiLagrange;
+            cfg.vorticityEps = 0.0f;
             cfg.conserveScalarMass = false;
             break;
         }

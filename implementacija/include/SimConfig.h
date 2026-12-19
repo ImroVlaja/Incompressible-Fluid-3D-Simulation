@@ -1,9 +1,11 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
-// S5 (kap tinte) je samo za vizualizaciju i nije dio specifikacije.
-enum class ScenarioId { S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14 };
+// S5 (kap tinte) je samo za vizualizaciju i nije dio specifikacije; isto vazi za S6-S18.
+// S15 vulkan, S16 svijece, S17 zmaj napada dvorac, S18 krvni sud sa suzenjem (stenoza).
+enum class ScenarioId { S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11, S12, S13, S14, S15, S16, S17, S18 };
 
 struct Sphere {
     double cx = 0.0, cy = 0.0, cz = 0.0;  // [m]
@@ -44,6 +46,9 @@ struct MeshObstacle {
     // Razvlacenje po z oko cz poslije skaliranja (npr. ugradjeni cilindar precnika size postaje stub visine
     // size * stretchZ, S13). 1 = bez promjene.
     double      stretchZ = 1.0;
+    // Isto po x i y (zid dvorca u S17: ugradjena kocka postaje kvadar size*stretchX x size*stretchY x size*stretchZ).
+    double      stretchX = 1.0;
+    double      stretchY = 1.0;
 };
 
 // Aerotunel (S13; izvan specifikacije): zrak ulazi kroz zid x = 0 i izlazi kroz zid x = 1 brzinom U(t)
@@ -70,6 +75,13 @@ struct WindTunnel {
     float profileExponent = 0.3f;
     // Sonda za frekvenciju odvajanja vrtloga (v u tacki iza prepreke), fluid_serial --probe.
     double probeX = 0.6, probeY = 0.5, probeZ = 0.5;
+    // Kasni pocetak (S16: nalet vjetra ugasi svijece): do startTime je brzina 0 (zatvorena kutija), pa raste za
+    // rampTime. 0 = od pocetka (S7, S8, S13).
+    float startTime = 0.0f;      // [s]
+    // Otkucaji srca (S18, krv kroz arteriju): U(t) se mnozi sa heartBase + (1 - heartBase) * talas(t), gdje je talas
+    // sistolni vrh (1) i manji dikrotski vrh u svakom otkucaju, frekvencije heartRate. 0 = stalan tok.
+    float heartRate = 0.0f;      // [Hz] (1.2 Hz = 72 otkucaja u minuti)
+    float heartBase = 0.3f;      // dijastolni (najmanji) udio brzine
 };
 
 // Animirana prepreka i izvor koji prati usta (S12; izvan specifikacije). Podatke pravi
@@ -155,6 +167,9 @@ struct SimConfig {
         float  pulseAmplitude = 0.0f;            // relativno
         float  pulseFrequency = 0.0f;            // [Hz]
         float  activeUntil = 1e30f;              // [s]; poslije toga izvor ne radi (kap tinte)
+        // [s]; prije toga izvor ne radi (S15 erupcija, S16 svijece se pale jedna po jedna). rampTime se tada
+        // racuna od activeFrom. 0 = od pocetka.
+        float  activeFrom = 0.0f;
         // Postepeni start: dotok dima, toplote i ciljna brzina rastu od 0 do punih vrijednosti glatko
         // (smoothstep) za rampTime sekundi. 0 = iskljuceno (izvor radi punom snagom od prvog koraka).
         float  rampTime = 0.0f;                  // [s]
@@ -179,6 +194,14 @@ struct SimConfig {
         float  wobbleFrequency = 0.5f;           // [Hz]
         unsigned seed = 1;
     } gaussian;
+
+    // Dodatni Gaussovi izvori (izvan specifikacije), svaki sa svojim vremenom paljenja i gasenja (activeFrom,
+    // activeUntil): erupcija vulkana (S15), plamen i dim svake svijece (S16), vatra na dvorcu (S17). Radi i bez
+    // glavnog izvora (hasSource); u fazi izvora se primjenjuju poslije glavnog, redom iz liste.
+    std::vector<GaussianSource> extraSources;
+    // Dodatne prepreke uz cfg.mesh (uz hasMesh): sve se spoje u jednu mrezu prije prenosa na MAC mrezu (preklapanje
+    // ne smeta, vidi MeshVoxelizer). Uz animirani model (S17) se dodaju svakom uzorku, pa dvorac stoji, a zmaj se mice.
+    std::vector<MeshObstacle> extraMeshes;
 
     // Nivo vode (samo vizualizacija: S4 uz --viz / fluid_app, S5): posuda nije puna do vrha, nego do waterLevel [m];
     // celije iznad su zrak i za rjesavac su cvrste (poklopac). Mirna povrsina vode se za ovo strujanje ponasa
@@ -205,7 +228,7 @@ void applyVizSettings(SimConfig& cfg);
 // windProfileExponent (S7, S8), waterLevel (S4 uz --viz, S5).
 bool setConfigValue(SimConfig& cfg, const std::string& key, const std::string& value, std::string& error);
 
-// Prihvata "S0".."S14", "s1" ili "1"; baca std::invalid_argument.
+// Prihvata "S0".."S18", "s1" ili "1"; baca std::invalid_argument.
 ScenarioId parseScenario(const std::string& s);
 
 const char* scenarioName(ScenarioId id);

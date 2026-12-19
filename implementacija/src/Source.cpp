@@ -10,16 +10,35 @@
 // (osim u S12, gdje izvor prati usta animiranog modela: tada svaki korak, vidi updateAnimation()).
 void FluidSolver::buildSourceCells() {
     sourceCells_.clear();
-    gaussianCells_.clear();
-    gaussianFacesW_.clear();
-    gaussianFacesU_.clear();
-    gaussianFacesV_.clear();
+    gaussian_ = GaussianLists{};
     if (!cfg_.hasSource) return;
 
     const int    n = grid_.n();
     const double h = 1.0 / n;
     if (cfg_.gaussian.enabled) {
-        const auto& gs = cfg_.gaussian;
+        buildGaussianLists(cfg_.gaussian, gaussian_);
+        for (const WeightedSample& s : gaussian_.cells) sourceCells_.push_back(s.idx);
+        return;
+    }
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+                if (grid_.isFluid(i, j, k) &&
+                    cfg_.source.contains((i + 0.5) * h, (j + 0.5) * h, (k + 0.5) * h))
+                    sourceCells_.push_back(grid_.idxC(i, j, k));
+}
+
+// Dodatni izvori (cfg.extraSources) stoje na mjestu, pa se liste prave kad se promijeni maska prepreke (reset,
+// novi uzorak animiranog modela), a ne u svakom koraku kao izvor koji prati usta.
+void FluidSolver::buildExtraSourceCells() {
+    extraGaussian_.assign(cfg_.extraSources.size(), GaussianLists{});
+    for (std::size_t s = 0; s < cfg_.extraSources.size(); ++s) buildGaussianLists(cfg_.extraSources[s], extraGaussian_[s]);
+}
+
+void FluidSolver::buildGaussianLists(const SimConfig::GaussianSource& gs, GaussianLists& out) const {
+    const int    n = grid_.n();
+    const double h = 1.0 / n;
+    {
         // Ispod 1e-3 doprinos je nevidljiv, a odsijecanje cuva listu kratkom (oko 3 sigma).
         constexpr double kMinWeight = 1e-3;
         auto weight = [&](double x, double y, double z) {
@@ -56,17 +75,15 @@ void FluidSolver::buildSourceCells() {
             for (int j = j0; j <= std::min(j1, n - 1); ++j)
                 for (int i = i0; i <= std::min(i1, n - 1); ++i) {
                     const double g = weight((i + 0.5) * h, (j + 0.5) * h, (k + 0.5) * h);
-                    if (g >= kMinWeight && grid_.isFluid(i, j, k)) {
-                        gaussianCells_.push_back({ grid_.idxC(i, j, k), i, j, k, static_cast<float>(g) });
-                        sourceCells_.push_back(grid_.idxC(i, j, k));
-                    }
+                    if (g >= kMinWeight && grid_.isFluid(i, j, k))
+                        out.cells.push_back({ grid_.idxC(i, j, k), i, j, k, static_cast<float>(g) });
                 }
         for (int k = std::max(k0, 1); k <= std::min(k1, n - 1); ++k)
             for (int j = j0; j <= std::min(j1, n - 1); ++j)
                 for (int i = i0; i <= std::min(i1, n - 1); ++i) {
                     const double g = faceWeight((i + 0.5) * h, (j + 0.5) * h, k * h);
                     if (g >= kMinWeight && !grid_.blockedW(i, j, k))
-                        gaussianFacesW_.push_back({ grid_.idxW(i, j, k), i, j, k, static_cast<float>(g) });
+                        out.facesW.push_back({ grid_.idxW(i, j, k), i, j, k, static_cast<float>(g) });
                 }
         // Stranice u (okomite na x): centar na (i h, (j + 0.5) h, (k + 0.5) h), i = 1..n-1
         for (int k = k0; k <= std::min(k1, n - 1); ++k)
@@ -74,7 +91,7 @@ void FluidSolver::buildSourceCells() {
                 for (int i = std::max(i0, 1); i <= std::min(i1, n - 1); ++i) {
                     const double g = faceWeight(i * h, (j + 0.5) * h, (k + 0.5) * h);
                     if (g >= kMinWeight && !grid_.blockedU(i, j, k))
-                        gaussianFacesU_.push_back({ grid_.idxU(i, j, k), i, j, k, static_cast<float>(g) });
+                        out.facesU.push_back({ grid_.idxU(i, j, k), i, j, k, static_cast<float>(g) });
                 }
         // Stranice v (okomite na y): centar na ((i + 0.5) h, j h, (k + 0.5) h), j = 1..n-1
         for (int k = k0; k <= std::min(k1, n - 1); ++k)
@@ -82,28 +99,24 @@ void FluidSolver::buildSourceCells() {
                 for (int i = i0; i <= std::min(i1, n - 1); ++i) {
                     const double g = faceWeight((i + 0.5) * h, j * h, (k + 0.5) * h);
                     if (g >= kMinWeight && !grid_.blockedV(i, j, k))
-                        gaussianFacesV_.push_back({ grid_.idxV(i, j, k), i, j, k, static_cast<float>(g) });
+                        out.facesV.push_back({ grid_.idxV(i, j, k), i, j, k, static_cast<float>(g) });
                 }
-        return;
     }
-    for (int k = 0; k < n; ++k)
-        for (int j = 0; j < n; ++j)
-            for (int i = 0; i < n; ++i)
-                if (grid_.isFluid(i, j, k) &&
-                    cfg_.source.contains((i + 0.5) * h, (j + 0.5) * h, (k + 0.5) * h))
-                    sourceCells_.push_back(grid_.idxC(i, j, k));
 }
 
 void FluidSolver::applySource() {
     if (cfg_.tunnel.enabled) injectTunnelDye();
-    if (cfg_.gaussian.enabled) {
-        applyGaussianSource();
-        return;
+    if (cfg_.gaussian.enabled && cfg_.hasSource) {
+        // anim*Mul_: otvorenost usta i nalet vatre animiranog modela (S12), inace 1.
+        applyGaussianSource(cfg_.gaussian, gaussian_, animSmokeMul_, animThetaMul_, animSpeedMul_);
+    } else {
+        for (std::size_t idx : sourceCells_) {
+            grid_.c[idx] = 1.0f;
+            if (cfg_.useTemperature) grid_.theta[idx] = 1.0f;
+        }
     }
-    for (std::size_t idx : sourceCells_) {
-        grid_.c[idx] = 1.0f;
-        if (cfg_.useTemperature) grid_.theta[idx] = 1.0f;
-    }
+    for (std::size_t s = 0; s < extraGaussian_.size(); ++s)
+        applyGaussianSource(cfg_.extraSources[s], extraGaussian_[s], 1.0f, 1.0f, 1.0f);
 }
 
 // Pruge boje na ulazu aerotunela (S13): c = 1 u prve dvije kolone celija (i = 0, 1) ako je centar celije unutar
@@ -200,11 +213,12 @@ void FluidSolver::applyUserSource() {
 // Sum ima razlicit seed za c, theta i brzinu, da ta tri polja ne dobiju istu sliku suma.
 // Faktor pulsiranja zavisi samo od vremena, pa ga GPU verzija moze dobiti kao uniform
 // izracunat na CPU-u (isti sin() za sve implementacije).
-void FluidSolver::applyGaussianSource() {
-    const auto& gs = cfg_.gaussian;
+void FluidSolver::applyGaussianSource(const SimConfig::GaussianSource& gs, const GaussianLists& lists, float smokeMul,
+                                      float thetaMul, float speedMul) {
     // Granica u cijelim koracima: 40 * 0.005f u float-u pada tacno na granicu 0.2 s, pa bi
     // poredjenje vremena moglo dati jedan korak vise ili manje zavisno od zaokruzivanja.
     if (steps_ >= std::round(static_cast<double>(gs.activeUntil) / cfg_.dt)) return;
+    if (gs.activeFrom > 0.0f && steps_ < std::round(static_cast<double>(gs.activeFrom) / cfg_.dt)) return;
     const float time = static_cast<float>(steps_) * cfg_.dt;
 
     constexpr double kTwoPi = 6.283185307179586;
@@ -212,9 +226,10 @@ void FluidSolver::applyGaussianSource() {
     const float pulse = std::max(0.0f, 1.0f + gs.pulseAmplitude *
         static_cast<float>(std::sin(kTwoPi * static_cast<double>(gs.pulseFrequency) * static_cast<double>(time))));
     // Postepeni start (rampTime > 0): smoothstep od 0 do 1, pa izvor ne "eksplodira" u prvom koraku.
+    // Uz activeFrom > 0 rampa krece od trenutka paljenja (glavni izvor: activeFrom = 0, isto kao ranije).
     float ramp = 1.0f;
     if (gs.rampTime > 0.0f) {
-        const float x = std::min(1.0f, time / gs.rampTime);
+        const float x = std::min(1.0f, (gs.activeFrom > 0.0f ? time - gs.activeFrom : time) / gs.rampTime);
         ramp = x * x * (3.0f - 2.0f * x);
     }
     // Nepravilni naleti (gustAmplitude > 0): zbir tri sinusa nesamjerljivih frekvencija, mnozi i dim i brzinu.
@@ -224,19 +239,18 @@ void FluidSolver::applyGaussianSource() {
         const double s = 0.55 * std::sin(ft) + 0.30 * std::sin(2.13 * ft + 1.7) + 0.15 * std::sin(4.37 * ft + 4.1);
         gust = std::max(0.0f, 1.0f + gs.gustAmplitude * static_cast<float>(s));
     }
-    // anim*Mul_: otvorenost usta i nalet vatre animiranog modela (S12), inace 1.
-    const float smokeStep = gs.smokeRate * cfg_.dt * pulse * ramp * gust * animSmokeMul_;
-    const float thetaStep = gs.thetaRate * cfg_.dt * pulse * ramp * gust * animThetaMul_;
+    const float smokeStep = gs.smokeRate * cfg_.dt * pulse * ramp * gust * smokeMul;
+    const float thetaStep = gs.thetaRate * cfg_.dt * pulse * ramp * gust * thetaMul;
     // Ciljna brzina: uz pulseInflow i ona prati puls (dah), a uz rampTime krece od nule.
-    const float inflowScale = ramp * gust * (gs.pulseInflow ? std::max(0.0f, pulse) : 1.0f) * animSpeedMul_;
+    const float inflowScale = ramp * gust * (gs.pulseInflow ? std::max(0.0f, pulse) : 1.0f) * speedMul;
     Grid3D& g = grid_;
 
     // Faza 1, B5: svaki uzorak ima svoj idx (listu pravi buildSourceCells, bez ponavljanja), a sum zavisi samo od
     // (i, j, k, steps_, seed), pa redoslijed izvrsavanja ne mijenja rezultat. Ravna petlja: schedule(static).
-    const int cellCount = static_cast<int>(gaussianCells_.size());
+    const int cellCount = static_cast<int>(lists.cells.size());
 #pragma omp parallel for schedule(static) if(omp_)
     for (int m = 0; m < cellCount; ++m) {
-        const WeightedSample& s = gaussianCells_[static_cast<std::size_t>(m)];
+        const WeightedSample& s = lists.cells[static_cast<std::size_t>(m)];
         const float noiseC = 1.0f + gs.noiseAmplitude * hashSigned(s.i, s.j, s.k, steps_, gs.seed);
         g.c[s.idx] = std::min(1.0f, g.c[s.idx] + s.weight * smokeStep * noiseC);
         if (cfg_.useTemperature) {
@@ -274,9 +288,9 @@ void FluidSolver::applyGaussianSource() {
     // B5: komponenta brzine se priblizava cilju na svakoj stranici iz liste. Bez lambde, jer MSVC ne dozvoljava da
     // klauzule #pragma omp unutar lambde koriste uhvacene varijable. Svaka stranica ima svoj idx u svom polju.
     struct FaceSet { std::vector<float>* field; const std::vector<WeightedSample>* faces; float speed; unsigned salt; };
-    const FaceSet sets[3] = { { &g.w, &gaussianFacesW_, tw * inflowScale, 2u },
-                              { &g.u, &gaussianFacesU_, tu * inflowScale, 3u },
-                              { &g.v, &gaussianFacesV_, tv * inflowScale, 4u } };
+    const FaceSet sets[3] = { { &g.w, &lists.facesW, tw * inflowScale, 2u },
+                              { &g.u, &lists.facesU, tu * inflowScale, 3u },
+                              { &g.v, &lists.facesV, tv * inflowScale, 4u } };
     for (const FaceSet& fs : sets) {
         if (fs.speed == 0.0f && !wobble) continue;
         std::vector<float>& field = *fs.field;

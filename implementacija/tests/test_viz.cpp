@@ -956,3 +956,202 @@ TEST(S14UserSource, PaintsSmokeOnlyWhileActiveAndPushesFlow) {
     for (int i = 0; i < 10; ++i) s.step();
     EXPECT_LT(s.computeDiagnostics().smokeTotal, before);
 }
+
+// ---- S15-S18: vise prepreka i izvora, vremenski dogadjaji ----
+
+namespace {
+double smokeIn(const FluidSolver& s) {
+    double t = 0.0;
+    for (float c : s.grid().c) t += c;
+    return t;
+}
+}  // namespace
+
+TEST(NewMeshes, VolcanoAndVesselAreClosedAndOutward) {
+    for (const TriMesh& m : { makeVolcano(), makeVessel() }) {
+        EXPECT_EQ(m.openEdgeCount(), 0u);
+        EXPECT_GT(m.signedVolume(), 0.0);
+    }
+    const MeshBounds b = makeVolcano().bounds();
+    EXPECT_NEAR(b.lo.z, 0.0, 1e-12);
+    EXPECT_NEAR(b.hi.z, kVolcanoHeight, 1e-9);
+    // zapremina zida krvnog suda = kvadar (1.04 x 1.04 x 1.04) minus cijev (bez suzenja bi bila pi R^2 1.04)
+    const double tube = 3.14159265358979 * kVesselRadius * kVesselRadius * 1.04;
+    EXPECT_GT(makeVessel().signedVolume(), 1.04 * 1.04 * 1.04 - tube);
+    EXPECT_LT(makeVessel().signedVolume(), 1.04 * 1.04 * 1.04 - 0.8 * tube);
+    // suzenje je odozdo jace nego odozgo
+    EXPECT_LT(vesselRadius(kVesselStenosisX, -1.5707963), 0.5 * kVesselRadius);
+    EXPECT_GT(vesselRadius(kVesselStenosisX, 1.5707963), 0.9 * kVesselRadius);
+}
+
+TEST(NewMeshes, StretchXYGivesBox) {
+    MeshObstacle m;
+    m.path = "builtin:box";
+    m.size = 1.0;
+    m.cx = 0.3; m.cy = 0.6; m.cz = 0.1;
+    m.stretchX = 0.4; m.stretchY = 0.05; m.stretchZ = 0.2;
+    const MeshBounds b = buildPlacedMesh(m).bounds();
+    EXPECT_NEAR(b.lo.x, 0.1, 1e-12);
+    EXPECT_NEAR(b.hi.y, 0.625, 1e-12);
+    EXPECT_NEAR(b.lo.z, 0.0, 1e-12);
+}
+
+// Dodatni izvor ne radi prije activeFrom ni poslije activeUntil; glavni izvor ostaje kakav je bio.
+TEST(ExtraSources, RespectActiveWindow) {
+    SimConfig cfg = makeScenario(ScenarioId::S14, 24);   // prazna kutija bez izvora
+    cfg.smokeDecay = 0.0f;
+    SimConfig::GaussianSource f;
+    f.enabled = true;
+    f.cx = 0.5; f.cy = 0.5; f.cz = 0.3;
+    f.sigma = 0.05f;
+    f.smokeRate = 10.0f;
+    f.activeFrom = 10 * cfg.dt;
+    f.activeUntil = 20 * cfg.dt;
+    cfg.extraSources.push_back(f);
+    FluidSolver s(cfg);
+    EXPECT_GT(s.extraSourceCellCount(0), 0u);
+    for (int i = 0; i < 10; ++i) s.step();
+    EXPECT_EQ(smokeIn(s), 0.0);
+    s.step();
+    const double first = smokeIn(s);
+    EXPECT_GT(first, 0.0);
+    for (int i = 0; i < 9; ++i) s.step();
+    const double atEnd = smokeIn(s);
+    EXPECT_GT(atEnd, first);
+    s.step();   // korak 20: izvor je ugasen, a kolicina dima se ne mijenja (advekcija u zatvorenoj kutiji je cuva samo priblizno)
+    EXPECT_NEAR(smokeIn(s), atEnd, 0.05 * atEnd);
+}
+
+TEST(WindTunnelEvents, StartTimeAndHeartbeat) {
+    // Kasni pocetak (kao vjetar u S16): do startTime nema strujanja, poslije rampe puna brzina.
+    SimConfig cfg = makeScenario(ScenarioId::S14, 16);
+    cfg.tunnel.enabled = true;
+    cfg.tunnel.dyeSpacing = 0.0f;
+    cfg.tunnel.speed = 0.8f;
+    cfg.tunnel.startTime = 20 * cfg.dt;
+    cfg.tunnel.rampTime = 10 * cfg.dt;
+    FluidSolver s(cfg);
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_EQ(s.tunnelSpeed(), 0.0f) << "korak " << i;
+        s.step();
+    }
+    for (int i = 0; i < 12; ++i) s.step();
+    EXPECT_FLOAT_EQ(s.tunnelSpeed(), 0.8f);
+    EXPECT_GT(s.grid().u[s.grid().idxU(8, 8, 8)], 0.3f);   // zrak struji kroz kutiju
+
+    // Otkucaji srca (S18): brzina se krece izmedju heartBase * speed (dijastola) i speed (sistola).
+    SimConfig hb = makeScenario(ScenarioId::S18, 16);
+    FluidSolver h(hb);
+    float lo = 1e9f, hi = 0.0f;
+    const int period = static_cast<int>(std::lround(1.0 / (hb.tunnel.heartRate * hb.dt)));
+    const int rampH = static_cast<int>(std::lround(hb.tunnel.rampTime / hb.dt));
+    for (int i = 0; i < rampH + 2 * period; ++i) {
+        h.step();
+        if (i > rampH) { lo = std::min(lo, h.tunnelSpeed()); hi = std::max(hi, h.tunnelSpeed()); }
+    }
+    EXPECT_NEAR(hi, hb.tunnel.speed, 0.02f * hb.tunnel.speed);
+    EXPECT_NEAR(lo, hb.tunnel.speed * hb.tunnel.heartBase, 0.03f * hb.tunnel.speed);
+}
+
+TEST(S15Volcano, QuietThenEruption) {
+    SimConfig cfg = makeScenario(ScenarioId::S15, 32);
+    FluidSolver s(cfg);
+    ASSERT_EQ(cfg.extraSources.size(), 2u);   // stub pepela i fontana lave
+    EXPECT_GT(s.sourceCellCount(), 0u);          // otvor kratera je u fluidu
+    EXPECT_GT(s.extraSourceCellCount(0), 0u);
+    EXPECT_GT(s.extraSourceCellCount(1), 0u);
+    const Grid3D& g = s.grid();
+    const int n = g.n();
+    EXPECT_TRUE(g.solid[g.idxC(n / 2, n / 2, 2)]);              // unutrasnjost vulkana
+    EXPECT_FALSE(g.solid[g.idxC(n / 2, n / 2, n - 3)]);         // iznad kratera je zrak
+    EXPECT_LT(cfg.gaussian.smokeRate * 5.0f, cfg.extraSources[0].smokeRate);
+    EXPECT_GT(cfg.extraSources[0].activeFrom, 1.0f);
+}
+
+TEST(S16Candles, EveryCandleHasFlameAndWisp) {
+    SimConfig cfg = makeScenario(ScenarioId::S16, 48);
+    FluidSolver s(cfg);
+    EXPECT_EQ(s.extraObstacleMeshes().size(), 7u);
+    ASSERT_EQ(cfg.extraSources.size(), 14u);
+    for (std::size_t i = 0; i < cfg.extraSources.size(); ++i)
+        EXPECT_GT(s.extraSourceCellCount(i), 0u) << "izvor " << i;   // plamen nije u svijeci
+    // plamen i (2i) se pali poslije plamena i-1 i gasi kad pocne nit dima (2i+1)
+    for (std::size_t i = 0; i + 1 < 7; ++i) EXPECT_LT(cfg.extraSources[2 * i].activeFrom, cfg.extraSources[2 * i + 2].activeFrom);
+    for (std::size_t i = 0; i < 7; ++i) {
+        EXPECT_EQ(cfg.extraSources[2 * i].activeUntil, cfg.extraSources[2 * i + 1].activeFrom);
+        EXPECT_GT(cfg.extraSources[2 * i].activeFrom + 1.0f, 0.0f);
+        EXPECT_EQ(cfg.extraSources[2 * i].smokeRate, 0.0f);        // plamen ne dimi
+        EXPECT_GT(cfg.extraSources[2 * i + 1].smokeRate, 0.0f);    // nit dima iz ugasenog fitilja
+        if (i > 0) EXPECT_GT(cfg.extraSources[2 * i].activeUntil, cfg.extraSources[2 * i - 2].activeUntil);   // jedna po jedna
+    }
+    EXPECT_FALSE(cfg.tunnel.enabled);   // mirna soba
+    // sve gore zajedno prije nego sto se prva ugasi
+    EXPECT_LT(cfg.extraSources[12].activeFrom + cfg.extraSources[12].rampTime, cfg.extraSources[0].activeUntil);
+}
+
+TEST(S17Castle, CastleStaysOutOfDragonAndBurns) {
+    SimConfig cfg = makeScenario(ScenarioId::S17, 32);
+    cfg.mesh.path = std::string(FLUID_SOURCE_DIR) + "/" + cfg.mesh.path;
+    FluidSolver s(cfg);
+    EXPECT_TRUE(cfg.animation.enabled);
+    EXPECT_EQ(s.extraObstacleMeshes().size(), cfg.extraMeshes.size());
+    EXPECT_GE(cfg.extraMeshes.size(), 11u);   // 4 kule, 4 krova, 3 zida (+ zupci)
+    // dvorac je lijevo (x < 0.3) ili ispred (y < 0.2) zmaja
+    for (const TriMesh& m : s.extraObstacleMeshes()) {
+        const MeshBounds b = m.bounds();
+        EXPECT_TRUE(b.hi.x < 0.3 || b.hi.y < 0.2) << b.lo.x << " " << b.lo.y;
+    }
+    for (std::size_t i = 0; i < cfg.extraSources.size(); ++i) EXPECT_GT(s.extraSourceCellCount(i), 0u);
+    // dvorac je cvrst i u svakom uzorku animacije (spojen sa zmajem)
+    const Grid3D& g = s.grid();
+    const int n = g.n();
+    EXPECT_TRUE(g.solid[g.idxC(static_cast<int>(0.11 * n), static_cast<int>(0.60 * n), 2)]);
+    for (int i = 0; i < 40; ++i) s.step();
+    EXPECT_TRUE(g.solid[g.idxC(static_cast<int>(0.11 * n), static_cast<int>(0.60 * n), 2)]);
+}
+
+// Arterija: cijev je otvorena od ulaza do izlaza, okolo je cvrsto, a tok kroz svaki presjek je isti (nestisljivo).
+TEST(S18Stenosis, FlowThroughVesselIsConserved) {
+    SimConfig cfg = makeScenario(ScenarioId::S18, 32);
+    cfg.tunnel.heartRate = 0.0f;   // stalan tok
+    FluidSolver s(cfg);
+    const Grid3D& g = s.grid();
+    const int n = g.n();
+    EXPECT_FALSE(g.solid[g.idxC(0, n / 2, n / 2)]);
+    EXPECT_FALSE(g.solid[g.idxC(n - 1, n / 2, n / 2)]);
+    EXPECT_TRUE(g.solid[g.idxC(n / 2, 0, 0)]);
+    EXPECT_TRUE(g.solid[g.idxC(n / 2, n - 1, n / 2)]);
+    int inlet = 0, outlet = 0;
+    for (int k = 0; k < n; ++k)
+        for (int j = 0; j < n; ++j) {
+            inlet += g.solid[g.idxC(0, j, k)] ? 0 : 1;
+            outlet += g.solid[g.idxC(n - 1, j, k)] ? 0 : 1;
+        }
+    EXPECT_EQ(inlet, outlet);   // ulaz i izlaz su isti, pa je problem pritiska saglasan
+    for (int i = 0; i < 150; ++i) s.step();
+    const double h = g.h();
+    auto flux = [&](int i) {   // na zidu tunela vazi udio susjedne unutrasnje stranice (computeDivergence)
+        double f = 0.0;
+        for (int k = 0; k < n; ++k)
+            for (int j = 0; j < n; ++j) {
+                const std::size_t f0 = g.idxU(i, j, k);
+                const double a = i == 0 ? g.au[g.idxU(1, j, k)] : (i == n ? g.au[g.idxU(n - 1, j, k)] : g.au[f0]);
+                f += a * g.u[f0] * h * h;
+            }
+        return f;
+    };
+    const double q = flux(0);
+    EXPECT_NEAR(flux(n), q, 1e-6 * q + 1e-9);
+    EXPECT_GT(q, 0.0);
+    EXPECT_NEAR(flux(n / 2), q, 0.02 * q);
+    EXPECT_NEAR(flux(static_cast<int>(kVesselStenosisX * n)), q, 0.02 * q);
+    // u suzenju je tok brzi nego na ulazu
+    float vin = 0.0f, vthroat = 0.0f;
+    for (int k = 0; k < n; ++k) {
+        vin = std::max(vin, g.u[g.idxU(3, n / 2, k)]);
+        vthroat = std::max(vthroat, g.u[g.idxU(static_cast<int>(kVesselStenosisX * n), n / 2, k)]);
+    }
+    EXPECT_LT(vin, 1.3f * cfg.tunnel.speed);   // na ulazu nema skokova brzine uz zid cijevi
+    EXPECT_GT(vthroat, 1.5f * vin);
+    EXPECT_TRUE(s.computeDiagnostics().ok());
+}

@@ -64,6 +64,22 @@ std::vector<Case> cases() {
     v.push_back({ "S10", withModel(makeScenario(ScenarioId::S10, kN)) });
     v.push_back({ "S12", withModel(makeScenario(ScenarioId::S12, kN)) });   // animirana prepreka, izvor prati usta
     v.push_back({ "S13", makeScenario(ScenarioId::S13, kN) });   // aerotunel: ulaz/izlaz kroz zidove x, pruge boje
+    // S15-S18: dodatni izvori i prepreke. Dogadjaji su pomjereni na prvih nekoliko koraka, da test (15 koraka) prode
+    // kroz paljenje i gasenje izvora i kasni pocetak vjetra.
+    SimConfig volcano = makeScenario(ScenarioId::S15, kN);
+    volcano.extraSources[0].activeFrom = 5 * volcano.dt;
+    v.push_back({ "S15", volcano });
+    SimConfig candles = makeScenario(ScenarioId::S16, kN);
+    for (std::size_t i = 0; i < candles.extraSources.size(); ++i) {
+        candles.extraSources[i].activeFrom = static_cast<float>(i % 4) * 2 * candles.dt;
+        candles.extraSources[i].activeUntil = candles.extraSources[i].activeFrom + 8 * candles.dt;
+    }
+    candles.tunnel.startTime = 6 * candles.dt;
+    v.push_back({ "S16", candles });
+    SimConfig castle = withModel(makeScenario(ScenarioId::S17, kN));
+    for (auto& f : castle.extraSources) f.activeFrom = 3 * castle.dt;
+    v.push_back({ "S17", castle });
+    v.push_back({ "S18", makeScenario(ScenarioId::S18, kN) });
     return v;
 }
 

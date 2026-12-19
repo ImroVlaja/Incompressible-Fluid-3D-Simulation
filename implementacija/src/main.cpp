@@ -147,7 +147,7 @@ namespace {
 
     void printUsage() {
         std::fprintf(stderr,
-            "Upotreba: fluid_serial [S0..S14] [N] [broj_koraka] [opcije]\n"
+            "Upotreba: fluid_serial [S0..S18] [N] [broj_koraka] [opcije]\n"
             "Scenariji: S0-S4 iz specifikacije; samo za vizualizaciju (rade kao uz --viz):\n"
             "  S5 kap tinte u vodi | S6 dvije prepreke (models/baffles.stl) | S9 hodnik i soba (models/soba)\n"
             "  S7 logorska vatra na vjetru (models/logorska_vatra) | S8 ista vatra tinja: gust, nizak dim\n"
@@ -155,9 +155,12 @@ namespace {
             "  S12 animirani zmaj, izvor prati usta (models/fatalis_anim, tools/prepare_fatalis.py)\n"
             "  S13 aerotunel: stub u struji zraka, Karmanova vrtlozna staza (uz --probe: Strouhalov broj)\n"
             "  S14 crtanje dimom (prazna kutija; dim se dodaje misem u fluid_app, tipka D)\n"
+            "  S15 vulkan: tih dim, pa erupcija i urusavanje oblaka pepela | S16 svijece: pale se jedna po jedna,\n"
+            "      vjetar ih ugasi | S17 zmaj (S12) napada dvorac, dvorac se zapali | S18 krv kroz arteriju sa\n"
+            "      suzenjem (stenoza), pulsni tok, bez dima\n"
             "Simulacija i mjerenje:\n"
             "  --impl serial|omp|gpu         implementacija (ugradjeno: %s)\n"
-            "  --scenario S0..S14 --N N  --steps K   isto sto i pozicioni argumenti\n"
+            "  --scenario S0..S18 --N N  --steps K   isto sto i pozicioni argumenti\n"
             "  --K iteracije                 broj Jacobijevih iteracija (podrazumijevano 80)\n"
             "  --threads T                   broj niti (samo omp; podrazumijevano sve logicke jezgre)\n"
             "  --schedule static|dynamic     raspored petlji (samo omp; podrazumijevano static)\n"

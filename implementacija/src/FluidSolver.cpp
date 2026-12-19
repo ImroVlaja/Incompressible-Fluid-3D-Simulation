@@ -10,6 +10,14 @@
 #include "Parallel.h"
 
 FluidSolver::FluidSolver(const SimConfig& cfg) : cfg_(cfg), grid_(cfg.n) {
+    // Dodatne prepreke (S16 svijece, S17 dvorac, ...): postave se jednom i dodaju glavnoj mrezi (i svakom uzorku
+    // animiranog modela).
+    TriMesh extras;
+    if (cfg_.hasMesh)
+        for (const MeshObstacle& em : cfg_.extraMeshes) {
+            extraMeshes_.push_back(buildPlacedMesh(em));
+            extras.append(extraMeshes_.back());
+        }
     if (cfg_.hasMesh && cfg_.animation.enabled) {
         // Svi uzorci se ucitaju odmah (~80 x 4000 trouglova), pa korak ne ceka na disk.
         anim_ = loadModelAnimation(cfg_.mesh.path);
@@ -19,14 +27,19 @@ FluidSolver::FluidSolver(const SimConfig& cfg) : cfg_(cfg), grid_(cfg.n) {
         for (const std::string& path : anim_.meshPaths) {
             mc.path = path;
             animMeshes_.push_back(buildPlacedMesh(mc));
+            animMeshes_.back().append(extras);
         }
         mesh_ = animMeshes_.front();
+        mc.path = anim_.meshPaths.front();
+        baseMesh_ = buildPlacedMesh(mc);
         // Pocetak naleta vatre: prvi uzorak u kojem otvorenost predje sredinu izmedju openStart i openFull.
         const double half = 0.5 * (cfg_.animation.openStart + cfg_.animation.openFull);
         for (int s = 0; s < anim_.sampleCount(); ++s)
             if (anim_.mouth[static_cast<std::size_t>(s)].open >= half) { burstStart_ = s * anim_.sampleDt; break; }
     } else if (cfg_.hasMesh) {
-        mesh_ = buildPlacedMesh(cfg_.mesh);   // baca izuzetak ako mreza nije valjana
+        baseMesh_ = buildPlacedMesh(cfg_.mesh);   // baca izuzetak ako mreza nije valjana
+        mesh_ = baseMesh_;
+        mesh_.append(extras);
     } else if (cfg_.hasObstacle) {
         // Kugla (S2): maska celija se i dalje racuna iz kugle (spec. 2.9, buildObstacleMask); mreza sluzi samo za
         // prikaz (fluid_app) i za obstacle.stl uz izvoz, da se prepreka vidi i u skriptama i u --play.
@@ -59,6 +72,7 @@ void FluidSolver::reset() {
     } else {
         buildObstacleMask();
         buildSourceCells();
+        buildExtraSourceCells();
     }
     lastDiag_ = Diagnostics{};
     diagCount_ = 0;
@@ -197,6 +211,7 @@ void FluidSolver::setObstacleSample(int sample) {
         if (hasTheta) g.theta[idx] = 0.0f;
     }
     applyBoundaries();   // brzina na stranicama koje su sada zatvorene = 0
+    buildExtraSourceCells();   // dodatni izvori samo u fluidnim celijama nove maske
 }
 
 const char* phaseName(Phase p) {

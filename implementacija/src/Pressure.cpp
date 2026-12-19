@@ -63,7 +63,12 @@ void FluidSolver::applyBoundaries() {
 float FluidSolver::tunnelSpeed() const {
     const auto& t = cfg_.tunnel;
     if (!t.enabled) return 0.0f;
-    const float time = static_cast<float>(steps_) * cfg_.dt;
+    float time = static_cast<float>(steps_) * cfg_.dt;
+    // Kasni pocetak (S16): do startTime nema strujanja, a rampa i naleti se racunaju od startTime.
+    if (t.startTime > 0.0f) {
+        if (time < t.startTime) return 0.0f;
+        time -= t.startTime;
+    }
     float r = 1.0f;
     if (t.rampTime > 0.0f) {
         const float x = std::min(1.0f, time / t.rampTime);
@@ -74,6 +79,15 @@ float FluidSolver::tunnelSpeed() const {
         const double ft = 2.0 * 3.14159265358979323846 * static_cast<double>(t.gustFrequency) * static_cast<double>(time);
         const double s = 0.55 * std::sin(ft) + 0.30 * std::sin(2.13 * ft + 1.7) + 0.15 * std::sin(4.37 * ft + 4.1);
         r *= std::max(0.0f, 1.0f + t.gustAmplitude * static_cast<float>(s));
+    }
+    // Otkucaji srca (S18): u svakom periodu sistolni vrh (brz porast i pad) i manji dikrotski vrh poslije
+    // zatvaranja zaliska; izmedju otkucaja tok ne staje (heartBase), kao u velikim arterijama.
+    if (t.heartRate > 0.0f) {
+        const double ph = static_cast<double>(time) * t.heartRate - std::floor(static_cast<double>(time) * t.heartRate);
+        const double sys = std::exp(-std::pow((ph - 0.12) / 0.07, 2.0));
+        const double dic = 0.35 * std::exp(-std::pow((ph - 0.40) / 0.06, 2.0));
+        const double wave = std::min(1.0, sys + dic);
+        r *= t.heartBase + (1.0f - t.heartBase) * static_cast<float>(wave);
     }
     return t.speed * r;
 }
@@ -117,10 +131,13 @@ void FluidSolver::computeDivergence() {
                     dR[i] = (du + dv + dw) * invH;
                 }
             // Rubni slucajevi van glavne petlje, da u njoj nema grananja.
+            // Stranica na zidu tunela nema svoj udio (au = 0, Neumann za pritisak), pa se za tok kroz nju uzima udio
+            // susjedne unutrasnje stranice: u S13, S7, S8 je to 1, a u cijevi (S18) celija uz zid cijevi koju mreza
+            // djelimicno zatvara ne prima vise krvi nego sto moze proci dalje.
             if (tunnel)
                 for (const int i : { 0, len - 1 }) {
-                    const float aul = i == 0 ? 1.0f : au[uRow + i];
-                    const float aur = i == len - 1 ? 1.0f : au[uRow + i + 1];
+                    const float aul = i == 0 ? (len > 1 ? au[uRow + 1] : 1.0f) : au[uRow + i];
+                    const float aur = i == len - 1 ? (len > 1 ? au[uRow + len - 1] : 1.0f) : au[uRow + i + 1];
                     const float du = aur * u[uRow + i + 1] - aul * u[uRow + i];
                     const float dv = av[vHi + i] * v[vHi + i] - av[vLo + i] * v[vLo + i];
                     const float dw = aw[wHi + i] * w[wHi + i] - aw[wLo + i] * w[wLo + i];

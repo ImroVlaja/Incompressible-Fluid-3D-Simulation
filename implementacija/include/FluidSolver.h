@@ -127,9 +127,18 @@ public:
     int   stepCount() const { return steps_; }
 
     std::size_t sourceCellCount() const { return sourceCells_.size(); }
+    // Broj celija dodatnog izvora s (cfg.extraSources[s]).
+    std::size_t extraSourceCellCount(std::size_t s) const {
+        return s < extraGaussian_.size() ? extraGaussian_[s].cells.size() : 0;
+    }
 
     // Prepreka zadana mrezom (prazna ako cfg.hasMesh nije postavljen) i statistika njenog prenosa na mrezu.
+    // obstacleMesh() je sve sto je cvrsto (cfg.mesh i cfg.extraMeshes); extraObstacleMeshes() su dodatne prepreke
+    // pojedinacno, u koordinatama simulacije (prikaz ih boji posebno, npr. krovovi dvorca u S17).
     const TriMesh& obstacleMesh() const { return mesh_; }
+    const std::vector<TriMesh>& extraObstacleMeshes() const { return extraMeshes_; }
+    // Samo cfg.mesh, bez dodatnih prepreka (za animirani model: uzorak 0).
+    const TriMesh& baseObstacleMesh() const { return baseMesh_; }
     const VoxelizeStats& meshStats() const { return meshStats_; }
 
     // Animirani model (cfg.animation.enabled, S12): trenutni uzorak prepreke (-1 bez animacije), podaci animacije
@@ -159,6 +168,7 @@ private:
     void buildInvDiag();
     void redBlackSweep(int color);   // 0 = crvene (i+j+k paran), 1 = crne
     void buildSourceCells();
+    void buildExtraSourceCells();
     void updateAnimation();              // prije izvora u svakom koraku (samo uz cfg.animation.enabled)
     void setObstacleSample(int sample);  // prepreka iz uzorka animacije + ciscenje polja u novim cvrstim celijama
 
@@ -166,7 +176,10 @@ private:
     bool buildActiveMask(const std::vector<float>& src);
     template <Stagger Where>
     void advectFieldT(const std::vector<float>& src, std::vector<float>& dst, AdvectionScheme scheme);
-    void applyGaussianSource();
+    struct GaussianLists;
+    void buildGaussianLists(const SimConfig::GaussianSource& gs, GaussianLists& out) const;
+    void applyGaussianSource(const SimConfig::GaussianSource& gs, const GaussianLists& lists, float smokeMul,
+                             float thetaMul, float speedMul);
     void injectTunnelDye();
     void applyUserSource();
     void restoreTotal(const std::vector<float>& before, std::vector<float>& after);
@@ -199,9 +212,15 @@ private:
     std::vector<float>  hat_;
     std::vector<float>  cu_, cv_, cw_, ox_, oy_, oz_, om_;
     std::vector<std::size_t> sourceCells_;
-    std::vector<WeightedSample> gaussianCells_, gaussianFacesW_, gaussianFacesU_, gaussianFacesV_;
+    struct GaussianLists {
+        std::vector<WeightedSample> cells, facesW, facesU, facesV;
+    };
+    GaussianLists              gaussian_;        // glavni izvor (cfg.gaussian)
+    std::vector<GaussianLists> extraGaussian_;   // cfg.extraSources, istim redom
     // Mreza prepreke: ucitava se u konstruktoru, a u masku/udjele pretvara jednom (maskBuilt_).
     TriMesh       mesh_;
+    std::vector<TriMesh> extraMeshes_;   // cfg.extraMeshes postavljene u kutiju (vec spojene u mesh_)
+    TriMesh              baseMesh_;      // cfg.mesh bez dodatnih prepreka
     VoxelizeStats meshStats_;
     bool          maskBuilt_ = false;
     ModelAnimation       anim_;

@@ -311,6 +311,139 @@ TriMesh makeTree() {
     return tree;
 }
 
+namespace {
+
+// Mreza mora imati normale prema van (signedVolume > 0, kao primitivi); ako je sagradjena obrnuto, okrene se.
+void orientOutward(TriMesh& m) {
+    if (m.signedVolume() >= 0.0) return;
+    for (auto& tri : m.t) std::swap(tri[1], tri[2]);
+}
+
+}  // namespace
+
+double volcanoSlopeRadius(double z, double a) {
+    const double H = kVolcanoHeight, rim = kVolcanoRimRadius;
+    z = std::clamp(z, 0.0, H);
+    const double r = rim + (0.5 - rim) * std::pow(1.0 - z / H, 1.6);
+    const double bump = 0.045 * std::sin(5.0 * a + 1.3 + 7.0 * z) + 0.025 * std::sin(11.0 * a + 0.5 - 4.0 * z) +
+                        0.015 * std::sin(19.0 * a + 2.0 + 13.0 * z);
+    return r * (1.0 + bump * std::min(1.0, 4.0 * z / H));     // pri dnu glatko (osnova ostaje krug)
+}
+
+double volcanoGroundHeight(double r) {
+    const double H = kVolcanoHeight, rim = kVolcanoRimRadius;
+    r = std::abs(r);
+    if (r >= 0.5) return 0.0;
+    if (r <= kVolcanoCraterRadius) return H - kVolcanoCraterDepth;
+    if (r <= rim) {   // zid kratera: linearno od dna do ruba
+        const double t = (r - kVolcanoCraterRadius) / (rim - kVolcanoCraterRadius);
+        return H - kVolcanoCraterDepth * (1.0 - t);
+    }
+    return H * (1.0 - std::pow((r - rim) / (0.5 - rim), 1.0 / 1.6));
+}
+
+// Profil (r, z) od centra osnove, preko ruba osnove, uz padinu do ruba kratera, niz zid kratera do centra dna, pa
+// rotacija oko z. Padina je konkavna (strma pri vrhu, blaga pri dnu); neravnine su zbir sinusa po uglu i visini
+// (svaki prsten ima svoje tacke, pa mreza ostaje zatvorena).
+TriMesh makeVolcano(int segments) {
+    segments = std::max(segments, 8);
+    struct P { double r, z; bool rough; };
+    std::vector<P> prof;
+    prof.push_back({0.0, 0.0, false});
+    prof.push_back({0.5, 0.0, false});
+    constexpr int kSlope = 22;
+    const double H = kVolcanoHeight, rim = kVolcanoRimRadius;
+    for (int i = 1; i <= kSlope; ++i) {
+        const double s = static_cast<double>(i) / kSlope;            // 0 pri dnu, 1 na rubu
+        const double z = H * (1.0 - std::pow(1.0 - s, 1.7));         // gusce tacke pri vrhu
+        const double r = rim + (0.5 - rim) * std::pow(1.0 - z / H, 1.6);
+        prof.push_back({r, z, i < kSlope});
+    }
+    // rub kratera i zid kratera (blago lijevak), pa dno
+    const double floorZ = H - kVolcanoCraterDepth;
+    prof.push_back({rim - 0.012, H - 0.004, false});
+    prof.push_back({0.5 * (rim + kVolcanoCraterRadius), 0.5 * (H + floorZ), false});
+    prof.push_back({kVolcanoCraterRadius, floorZ, false});
+    prof.push_back({0.0, floorZ, false});
+
+    TriMesh m;
+    const int rings = static_cast<int>(prof.size()) - 2;   // bez dva pola (centar osnove i centar dna kratera)
+    m.v.push_back({0.0, 0.0, prof.front().z});
+    for (int i = 1; i <= rings; ++i) {
+        const P& p = prof[static_cast<std::size_t>(i)];
+        for (int j = 0; j < segments; ++j) {
+            const double a = 2.0 * kPi * j / segments;
+            const double r = p.rough ? volcanoSlopeRadius(p.z, a) : p.r;
+            m.v.push_back({r * std::cos(a), r * std::sin(a), p.z});
+        }
+    }
+    m.v.push_back({0.0, 0.0, prof.back().z});
+    const uint32_t south = 0, north = static_cast<uint32_t>(m.v.size() - 1);
+    auto ring = [&](int i, int j) { return static_cast<uint32_t>(1 + (i - 1) * segments + (j % segments)); };
+    for (int j = 0; j < segments; ++j) {
+        m.t.push_back({south, ring(1, j + 1), ring(1, j)});
+        for (int i = 1; i < rings; ++i) {
+            const uint32_t a = ring(i, j), b = ring(i, j + 1), c = ring(i + 1, j + 1), d = ring(i + 1, j);
+            m.t.push_back({a, b, c});
+            m.t.push_back({a, c, d});
+        }
+        m.t.push_back({ring(rings, j), ring(rings, j + 1), north});
+    }
+    orientOutward(m);
+    return m;
+}
+
+double vesselRadius(double x, double theta) {
+    const double g = std::exp(-std::pow((x - kVesselStenosisX) / kVesselStenosisWidth, 2.0));
+    // ekscentricno: plak je najdeblji odozdo (sin(theta) = -1), a gore ga skoro nema
+    const double side = 0.5 * (1.0 - std::sin(theta));        // 1 dolje, 0 gore
+    const double ecc = 0.12 + 0.88 * side * side;
+    return kVesselRadius * (1.0 - kVesselStenosisDepth * g * ecc);
+}
+
+TriMesh makeVessel(int rings, int segments) {
+    rings = std::max(rings, 2);
+    segments = std::max(8, (segments + 7) / 8 * 8);   // djeljivo sa 8: uglovi kvadrata su tacke prstena
+    constexpr double x0 = -0.02, x1 = 1.02, half = 0.52;
+    TriMesh m;
+    // unutrasnja povrs: (rings + 1) prstenova po segments tacaka
+    for (int r = 0; r <= rings; ++r) {
+        const double x = x0 + (x1 - x0) * r / rings;
+        for (int j = 0; j < segments; ++j) {
+            const double a = 2.0 * kPi * j / segments;
+            const double rad = vesselRadius(x, a);
+            m.v.push_back({x, 0.5 + rad * std::cos(a), 0.5 + rad * std::sin(a)});
+        }
+    }
+    // spoljasnji kvadrat na oba kraja (tacka kvadrata u istom pravcu kao tacka kruga)
+    const uint32_t outer0 = static_cast<uint32_t>(m.v.size());
+    for (double x : {x0, x1})
+        for (int j = 0; j < segments; ++j) {
+            const double a = 2.0 * kPi * j / segments;
+            const double c = std::cos(a), s = std::sin(a), k = half / std::max(std::abs(c), std::abs(s));
+            m.v.push_back({x, 0.5 + k * c, 0.5 + k * s});
+        }
+    auto in = [&](int r, int j) { return static_cast<uint32_t>(r * segments + (j % segments)); };
+    auto out = [&](int end, int j) { return static_cast<uint32_t>(outer0 + end * segments + (j % segments)); };
+    for (int j = 0; j < segments; ++j) {
+        for (int r = 0; r < rings; ++r) {   // unutrasnja povrs, normala prema osi (u fluid)
+            const uint32_t a = in(r, j), b = in(r, j + 1), c = in(r + 1, j + 1), d = in(r + 1, j);
+            m.t.push_back({a, c, b});
+            m.t.push_back({a, d, c});
+        }
+        // spoljasnja povrs (kvadratna prizma), normala od ose
+        m.t.push_back({out(0, j), out(0, j + 1), out(1, j + 1)});
+        m.t.push_back({out(0, j), out(1, j + 1), out(1, j)});
+        // poklopci na krajevima (prsten izmedju kruga i kvadrata)
+        m.t.push_back({in(0, j), in(0, j + 1), out(0, j + 1)});
+        m.t.push_back({in(0, j), out(0, j + 1), out(0, j)});
+        m.t.push_back({in(rings, j), out(1, j + 1), in(rings, j + 1)});
+        m.t.push_back({in(rings, j), out(1, j), out(1, j + 1)});
+    }
+    orientOutward(m);
+    return m;
+}
+
 // ---------------------------------------------------------------------------------------------
 
 TriMesh loadMesh(const std::string& spec) {
@@ -322,7 +455,10 @@ TriMesh loadMesh(const std::string& spec) {
         else if (name == "cylinder") mesh = makeCylinder();
         else if (name == "cone") mesh = makeCone();
         else if (name == "tree") mesh = makeTree();
-        else throw std::runtime_error("nepoznata ugradjena mreza '" + name + "' (sphere, box, cylinder, cone, tree)");
+        else if (name == "volcano") mesh = makeVolcano();
+        else if (name == "vessel") mesh = makeVessel();
+        else throw std::runtime_error("nepoznata ugradjena mreza '" + name +
+                                      "' (sphere, box, cylinder, cone, tree, volcano, vessel)");
         return mesh;
     }
     const std::string l = lower(spec);
@@ -354,7 +490,8 @@ TriMesh buildPlacedMesh(const MeshObstacle& cfg) {
     const double     scale = cfg.size / ext;
     const MeshPoint  c = b.center();
     for (MeshPoint& p : mesh.v)
-        p = {(p.x - c.x) * scale + cfg.cx, (p.y - c.y) * scale + cfg.cy, (p.z - c.z) * scale * cfg.stretchZ + cfg.cz};
+        p = {(p.x - c.x) * scale * cfg.stretchX + cfg.cx, (p.y - c.y) * scale * cfg.stretchY + cfg.cy,
+             (p.z - c.z) * scale * cfg.stretchZ + cfg.cz};
     return mesh;
 }
 

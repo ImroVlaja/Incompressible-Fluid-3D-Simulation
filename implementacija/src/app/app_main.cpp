@@ -85,9 +85,10 @@ struct AppOptions {
 void printUsage()
 {
     std::printf(
-        "Upotreba: fluid_app [S0..S14] [N] [broj_koraka] [opcije]\n"
+        "Upotreba: fluid_app [S0..S18] [N] [broj_koraka] [opcije]\n"
         "          fluid_app --play <fajl.pvd> [opcije prikaza]\n"
         "  S13 aerotunel (Karmanova staza)  |  S14 crtanje dimom misem (tipka D, radi bez kraja)\n"
+        "  S15 vulkan  |  S16 svijece  |  S17 zmaj napada dvorac  |  S18 stenoza (puni prikaz u rendereru)\n"
         "\n"
         "Simulacija (kao fluid_serial --viz):\n"
         "  --impl serial|omp   podrazumijevano serial\n"
